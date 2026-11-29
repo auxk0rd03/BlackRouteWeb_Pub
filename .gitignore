@@ -1,0 +1,51 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*.pyc
+*$py.class
+
+# Virtual environments & configs
+.venv/
+.venv_root_old/
+.pycache_root_old/
+venv/
+ENV/
+env/
+pyvenv.cfg
+.python-version
+.env
+.env.*
+.pytest_cache/
+*.egg-info/
+
+# Rust build artifacts
+engines/**/target/
+engines/web_spider/target/
+
+# Temporary data & databases
+*.db
+*.db-wal
+*.db-shm
+*.sqlite3
+blackroute_web.db
+data/
+reports/
+.tmp/
+*.tmp
+br_web_*
+disaster_recovery.patch
+
+# Multi-target batch & scan report outputs
+Output/Targ*
+Output/*.zip
+Output/simulated_fault_audit.json
+*.zip
+
+# Build distributions
+dist/
+build/
+*.spec
+
+# Reports and PoC harnesses generated during scans/tests
+app/static/BlackRoute_Web_Report_*.pdf
+app/static/poc_*.html
