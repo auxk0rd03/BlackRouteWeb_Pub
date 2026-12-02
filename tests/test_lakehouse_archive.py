@@ -11,6 +11,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from app.core.auth import SESSION_COOKIE_NAME, create_session, create_user
 from app.core.config import settings
 from app.core.database import init_db, save_scan_record
 from blackroute_web import app
@@ -23,6 +24,7 @@ from services.feature_extractor import (
     ReflectionAnalyzer,
     SignatureMatcher,
     StealthCurlBuilder,
+    decrypt_cold_evidence_row,
     extract_finding_features,
     sanitize_teacher_snippet,
     upsert_finding_pair,
@@ -57,24 +59,39 @@ class TestLakehouseArchiveAndMassExport(unittest.TestCase):
         self.tmp_root = Path(self.tmp_dir.name)
         self.orig_db = settings.DB_PATH
         self.orig_archive_db = settings.ARCHIVE_DB_PATH
+        self.orig_reports = settings.REPORTS_DIR
+        self.orig_audit = settings.AUDIT_DIR
         self.orig_env_archive = os.environ.get("BLACKROUTE_ARCHIVE_DB_PATH")
+        self.orig_env_cache = os.environ.get("BLACKROUTE_CACHE_DIR")
 
         self.test_db = self.tmp_root / "blackroute_web_test.db"
         self.test_archive_db = self.tmp_root / "data" / "blackroute_archive.db"
         settings.DB_PATH = self.test_db
         settings.ARCHIVE_DB_PATH = self.test_archive_db
+        settings.REPORTS_DIR = self.tmp_root / "reports"
+        settings.AUDIT_DIR = self.tmp_root / "audit"
         os.environ["BLACKROUTE_ARCHIVE_DB_PATH"] = str(self.test_archive_db)
+        os.environ["BLACKROUTE_CACHE_DIR"] = str(self.tmp_root / "enclave")
 
         init_db()
+        uid = create_user("lakehouse_admin", "Str0ngArchivePass!23", role="admin")
+        raw_tok, self.csrf_token = create_session(uid, "lakehouse_admin", "admin", source_ip="127.0.0.1")
         self.client = TestClient(app, base_url="http://127.0.0.1:8090")
+        self.client.cookies.set(SESSION_COOKIE_NAME, raw_tok)
 
     def tearDown(self):
         settings.DB_PATH = self.orig_db
         settings.ARCHIVE_DB_PATH = self.orig_archive_db
+        settings.REPORTS_DIR = self.orig_reports
+        settings.AUDIT_DIR = self.orig_audit
         if self.orig_env_archive is None:
             os.environ.pop("BLACKROUTE_ARCHIVE_DB_PATH", None)
         else:
             os.environ["BLACKROUTE_ARCHIVE_DB_PATH"] = self.orig_env_archive
+        if self.orig_env_cache is None:
+            os.environ.pop("BLACKROUTE_CACHE_DIR", None)
+        else:
+            os.environ["BLACKROUTE_CACHE_DIR"] = self.orig_env_cache
         self.tmp_dir.cleanup()
 
     def test_step1_schema_migration_and_wal_pragmas(self):
@@ -123,8 +140,10 @@ class TestLakehouseArchiveAndMassExport(unittest.TestCase):
         self.assertEqual(hot_row["has_sql_error_sig"], 1)
         self.assertEqual(hot_row["cwe_id"], 89)
         self.assertEqual(len(vec_row["response_embedding"]), 384 * 4)
-        self.assertIn("--compressed", cold_row["stealth_curl_command"])
-        self.assertIn("--path-as-is", cold_row["stealth_curl_command"])
+        self.assertTrue(str(cold_row["stealth_curl_command"]).startswith("ENC:AES256GCM:"))
+        decrypted_cold = decrypt_cold_evidence_row(dict(cold_row))
+        self.assertIn("--compressed", decrypted_cold["stealth_curl_command"])
+        self.assertIn("--path-as-is", decrypted_cold["stealth_curl_command"])
 
     def test_step2_backfill_sarif_directory_and_feature_extractors(self):
         """Step 2: Verify backfill_sarif_dir.py ingests SARIF/JSON files and tests Phase 2 extractors."""
@@ -277,10 +296,13 @@ class TestLakehouseArchiveAndMassExport(unittest.TestCase):
         conn.commit()
         conn.close()
 
-        # 1. Verify /ui/archive console, CSP header, zero external CDNs, and .frame-shell overhang
+        # 1. Verify /ui/archive console, strict CSP header, zero external CDNs, and .frame-shell overhang
         r_arch = self.client.get("/ui/archive")
         self.assertEqual(r_arch.status_code, 200)
-        self.assertIn("default-src 'self'", r_arch.headers.get("Content-Security-Policy", ""))
+        csp_val = r_arch.headers.get("Content-Security-Policy", "")
+        self.assertIn("default-src 'none'", csp_val)
+        self.assertIn("script-src 'self'", csp_val)
+        self.assertNotIn("unsafe-inline", csp_val)
         self.assertIn('class="frame-shell"', r_arch.text)
         self.assertIn("/static/css/blackroute-synth.css", r_arch.text)
         self.assertIn("/static/js/htmx.min.js", r_arch.text)
@@ -314,7 +336,10 @@ class TestLakehouseArchiveAndMassExport(unittest.TestCase):
         self.assertIn("COLD ZSTD EVIDENCE DRAWER", r_ev.text)
 
         # 4. Verify POST /api/v1/archive/label/{id}?val=1 commits label_source=3 and emits hx-swap-oob="true"
-        r_label = self.client.post(f"/api/v1/archive/label/{hot['finding_id']}?val=1")
+        r_label = self.client.post(
+            f"/api/v1/archive/label/{hot['finding_id']}?val=1",
+            headers={"X-CSRF-Token": self.csrf_token},
+        )
         self.assertEqual(r_label.status_code, 200)
         self.assertIn("archiveUpdated", r_label.headers.get("HX-Trigger", ""))
         self.assertIn("triageVerdictCommitted", r_label.headers.get("HX-Trigger", ""))
@@ -417,6 +442,7 @@ class TestLakehouseArchiveAndMassExport(unittest.TestCase):
         r_import = self.client.post(
             "/api/v1/archive/import/teacher-grades",
             files={"file": ("teacher_verdicts.jsonl", graded_jsonl_bytes, "application/x-ndjson")},
+            headers={"X-CSRF-Token": self.csrf_token},
         )
         self.assertEqual(r_import.status_code, 200)
         import_res = r_import.json()
@@ -500,7 +526,10 @@ class TestLakehouseArchiveAndMassExport(unittest.TestCase):
 
         r_bounty = self.client.get("/api/v1/archive/report/bounty-html/SCAN-DISTILL-1K")
         self.assertEqual(r_bounty.status_code, 200)
-        self.assertIn("Times New Roman", r_bounty.text)
+        self.assertIn("/static/css/bounty-report.css", r_bounty.text)
+        r_bounty_css = self.client.get("/static/css/bounty-report.css")
+        self.assertEqual(r_bounty_css.status_code, 200)
+        self.assertIn("Times New Roman", r_bounty_css.text)
         self.assertIn("CONFIRMED VULNERABILITY ASSESSMENT REPORT", r_bounty.text)
         self.assertIn("STEALTH cURL REPRODUCTION COMMAND", r_bounty.text)
 

@@ -68,6 +68,8 @@ if /I "%CMD%"=="test" goto :cmd_test
 if /I "%CMD%"=="tests" goto :cmd_test
 if /I "%CMD%"=="fmt" goto :cmd_fmt
 if /I "%CMD%"=="build_release" goto :cmd_build_release
+if /I "%CMD%"=="init-admin" goto :cmd_init_admin
+if /I "%CMD%"=="init_admin" goto :cmd_init_admin
 if /I "%CMD%"=="help" goto :cmd_help
 if /I "%CMD%"=="--help" goto :cmd_help
 goto :cmd_run
@@ -168,7 +170,7 @@ if not exist "%SCRIPT_DIR%\bin\web_spider.exe" (
     )
 )
 echo ==================================================
-echo      BLACKROUTE-WEB - MISSION CONTROL LAUNCH
+echo      BLACKROUTE-WEB - MAIN CONTROLS LAUNCH
 echo ==================================================
 set "GOFIPS=1"
 set "GODEBUG=fips140=on"
@@ -265,6 +267,11 @@ call :cmd_build
     blackroute_web.py
 exit /b %ERRORLEVEL%
 
+:cmd_init_admin
+call :ensure_venv
+"%VENV_PYTHON%" "%SCRIPT_DIR%\blackroute_web.py" --init-admin
+exit /b %ERRORLEVEL%
+
 :cmd_help
-echo Usage: dev.bat [setup^|build^|run^|serve^|cli^|simulate^|test^|fmt^|build_release]
+echo Usage: dev.bat [setup^|build^|run^|serve^|init-admin^|cli^|simulate^|test^|fmt^|build_release]
 exit /b 0

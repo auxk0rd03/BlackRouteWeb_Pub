@@ -171,7 +171,7 @@ func main() {
 		payload = readFromDirectory(dirPath)
 	} else {
 		// Read from JSON file
-		data, err := os.ReadFile(mode)
+		data, err := os.ReadFile(mode) // #nosec G304 -- CLI analyzer reads operator-specified JSON path
 		if err != nil {
 			// Fallback: try parsing argument directly as JSON string
 			if errJson := json.Unmarshal([]byte(mode), &payload); errJson != nil {
@@ -234,7 +234,7 @@ func readFromDirectory(dirPath string) InputPayload {
 		if !strings.HasPrefix(realPath, cleanRoot+string(os.PathSeparator)) && realPath != cleanRoot {
 			return nil
 		}
-		data, err := os.ReadFile(realPath)
+		data, err := os.ReadFile(realPath) // #nosec G304 -- symlink-resolved and confined under cleanRoot
 		if err != nil {
 			return nil
 		}

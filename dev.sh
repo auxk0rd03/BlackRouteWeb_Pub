@@ -3,7 +3,7 @@
 # BlackRoute-Web Unified Linux Orchestrator (dev.sh / launcher.sh)
 # CyberNest Labs — Standard 004 (CN-DIR-2026-004): Dual-Native Orchestration
 # Hardened for CWE-377 (Symlink defense, umask 077, 0700/0600 permissions),
-# CWE-114 (Explicit APP_PID tracking, zero fuser -k), FIPS 140-3 (GOFIPS=1),
+# CWE-114 (Explicit APP_PID tracking, zero fuser -k),
 # SUDO Cache Preservation, and Automated CycloneDX 1.5 & SPDX 2.3 SBOMs.
 # ==============================================================================
 
@@ -39,10 +39,28 @@ APP_PID=""
 LOG_DIR="${REAL_HOME}/.cache/blackroute_web"
 mkdir -p -m 700 "$LOG_DIR"
 chmod 700 "$LOG_DIR"
+export BLACKROUTE_CACHE_DIR="${BLACKROUTE_CACHE_DIR:-$LOG_DIR}"
 LOG_FILE="${LOG_DIR}/session.log"
 [ -L "$LOG_FILE" ] && rm -f "$LOG_FILE"
 touch "$LOG_FILE"
 chmod 600 "$LOG_FILE"
+
+restore_real_user_ownership() {
+    if [ -n "${SUDO_USER:-}" ] && [ "$(id -u)" -eq 0 ]; then
+        local real_group
+        real_group="$(id -gn "$SUDO_USER")"
+        for target in "$LOG_DIR" "$SCRIPT_DIR/bin" "$SCRIPT_DIR/data" "$SCRIPT_DIR/.venv" "$SCRIPT_DIR/engines/web_spider/target"; do
+            if [ -e "$target" ] && [ ! -L "$target" ]; then
+                chown -R "$SUDO_USER:$real_group" "$target" 2>/dev/null || true
+            fi
+        done
+        for f in "$SCRIPT_DIR"/blackroute_web.db* "$SCRIPT_DIR"/SBOM*; do
+            if [ -e "$f" ] && [ ! -L "$f" ]; then
+                chown -h "$SUDO_USER:$real_group" "$f" 2>/dev/null || true
+            fi
+        done
+    fi
+}
 
 # ------------------------------------------------------------------------------
 # 3. CWE-114 Deterministic Process Lifecycle & Cleanup Trap
@@ -55,6 +73,7 @@ cleanup() {
         sleep 0.2
         kill -KILL "$APP_PID" 2>/dev/null || true
     fi
+    restore_real_user_ownership
     exit "$exit_code"
 }
 trap cleanup EXIT INT TERM
@@ -99,10 +118,14 @@ setup_venv() {
     fi
 
     echo "[INFO] Checking dependencies..."
-    if ! "$VENV_PYTHON" -c "import fastapi, uvicorn, jinja2, aiofiles, fpdf, pydantic, multipart, bs4, httpx" &>/dev/null; then
-        echo "[INFO] Installing dependencies from requirements.txt..."
-        "$VENV_PYTHON" -m pip install -q --upgrade pip || true
-        "$VENV_PYTHON" -m pip install -q -r requirements.txt
+    if ! "$VENV_PYTHON" -c "import fastapi, uvicorn, jinja2, aiofiles, fpdf, pydantic, multipart, bs4, httpx, cryptography" &>/dev/null; then
+        if [ -f "$SCRIPT_DIR/requirements.lock" ]; then
+            echo "[INFO] Installing hash-verified dependencies from requirements.lock..."
+            "$VENV_PYTHON" -m pip install -q --require-hashes --no-deps -r "$SCRIPT_DIR/requirements.lock"
+        else
+            echo "[INFO] Installing dependencies from requirements.txt..."
+            "$VENV_PYTHON" -m pip install -q -r "$SCRIPT_DIR/requirements.txt"
+        fi
     else
         echo "[INFO] Dependencies verified."
     fi
@@ -127,6 +150,7 @@ setup_all() {
     setup_venv
     chmod 700 "$SCRIPT_DIR/launcher.sh" 2>/dev/null || true
     chmod 700 "$SCRIPT_DIR/dev.sh" 2>/dev/null || true
+    restore_real_user_ownership
     echo "[SUCCESS] Setup complete. Log file: $LOG_FILE"
 }
 
@@ -152,9 +176,15 @@ build_engines() {
         local spider_dir="$ENGINES_DIR/web_spider"
 
         if [ -f "$spider_dir/Cargo.toml" ]; then
-            echo "[BUILD] Compiling Rust Engine: web_spider..."
-            if RUSTFLAGS="--remap-path-prefix=${SCRIPT_DIR}=. --remap-path-prefix=${REAL_HOME}=~" cargo build --release --offline --manifest-path "$spider_dir/Cargo.toml" 2>&1 | while IFS= read -r line; do echo "  [CARGO] $line"; done; then
-                local target_bin="$spider_dir/target/release/web_spider"
+            echo "[BUILD] Compiling Rust Engine: web_spider (--locked)..."
+            local cargo_target_dir="$spider_dir/target"
+            if [ -d "$cargo_target_dir" ] && find "$cargo_target_dir" ! -writable -print -quit 2>/dev/null | grep -q .; then
+                echo "[WARN] Unwritable files in $cargo_target_dir; using $LOG_DIR/cargo_target..."
+                cargo_target_dir="${LOG_DIR}/cargo_target"
+                mkdir -p -m 700 "$cargo_target_dir"
+            fi
+            if CARGO_TARGET_DIR="$cargo_target_dir" RUSTFLAGS="--remap-path-prefix=${SCRIPT_DIR}=. --remap-path-prefix=${REAL_HOME}=~" cargo build --release --locked --offline --manifest-path "$spider_dir/Cargo.toml" 2>&1 | while IFS= read -r line; do echo "  [CARGO] $line"; done; then
+                local target_bin="$cargo_target_dir/release/web_spider"
                 if [ -f "$target_bin" ]; then
                     cp "$target_bin" "$BIN_DIR/web_spider"
                     strip --strip-all "$BIN_DIR/web_spider" 2>/dev/null || true
@@ -181,8 +211,8 @@ build_engines() {
         local graph_dir="$ENGINES_DIR/surface_graph"
 
         if [ -f "$graph_dir/go.mod" ]; then
-            echo "[BUILD] Compiling Go Engine: surface_graph (GOFIPS=1)..."
-            if (cd "$graph_dir" && GOFIPS=1 GODEBUG=fips140=on CGO_ENABLED=0 go build -trimpath -o "$BIN_DIR/surface_graph" -ldflags="-s -w" .) 2>&1 | while IFS= read -r line; do echo "  [GO] $line"; done; then
+            echo "[BUILD] Compiling Go Engine: surface_graph..."
+            if (cd "$graph_dir" && CGO_ENABLED=0 go build -trimpath -o "$BIN_DIR/surface_graph" -ldflags="-s -w" .) 2>&1 | while IFS= read -r line; do echo "  [GO] $line"; done; then
                 if [ -f "$BIN_DIR/surface_graph" ]; then
                     chmod 700 "$BIN_DIR/surface_graph"
                     echo "[SUCCESS] surface_graph -> bin/surface_graph"
@@ -197,16 +227,26 @@ build_engines() {
     fi
 
     # 3. Automated CycloneDX & SPDX JSON SBOM Generation
-    if [ -f "$SCRIPT_DIR/../NestSBOM/sbom_cli.py" ]; then
-        echo "[SBOM] Generating CycloneDX 1.5, SPDX 2.3 & CISA SBOM manifests..."
-        "$PYTHON_BIN" "$SCRIPT_DIR/../NestSBOM/sbom_cli.py" --repo "$SCRIPT_DIR" --out-dir "$SCRIPT_DIR" >/dev/null
-        sed -i "s|${SCRIPT_DIR}|https://github.com/auxk0rd03/BlackRouteWebPublic.git|g" "$SCRIPT_DIR/SBOM.md" 2>/dev/null || true
+    if [ -f "$SCRIPT_DIR/scripts/generate_sbom.py" ]; then
+        echo "[SBOM] Generating CycloneDX 1.5, SPDX 2.3 & signed SBOM manifest..."
+        if [ -x "$VENV_PYTHON" ]; then
+            "$VENV_PYTHON" "$SCRIPT_DIR/scripts/generate_sbom.py" --repo "$SCRIPT_DIR" >/dev/null
+        else
+            "$PYTHON_BIN" "$SCRIPT_DIR/scripts/generate_sbom.py" --repo "$SCRIPT_DIR" >/dev/null
+        fi
     fi
 
     echo ""
     echo "=================================================="
     echo "  ENGINE BUILD COMPLETE: Rust: $RUST_COUNT | Go: $GO_COUNT"
     echo "=================================================="
+    restore_real_user_ownership
+}
+
+run_init_admin() {
+    setup_venv
+    "$VENV_PYTHON" blackroute_web.py --init-admin "$@"
+    restore_real_user_ownership
 }
 
 run_application() {
@@ -216,12 +256,10 @@ run_application() {
     fi
     echo ""
     echo "=================================================="
-    echo "     BLACKROUTE-WEB - MISSION CONTROL LAUNCH"
+    echo "     BLACKROUTE-WEB - MAIN CONTROLS LAUNCH"
     echo "=================================================="
     echo "[INFO] Launching BlackRoute-Web Server..."
     echo ""
-    export GOFIPS=1
-    export GODEBUG=fips140=on
     "$VENV_PYTHON" blackroute_web.py "$@" &
     APP_PID=$!
     wait "$APP_PID"
@@ -232,8 +270,6 @@ run_cli_mode() {
     if [ ! -f "$SCRIPT_DIR/bin/web_spider" ] || [ ! -f "$SCRIPT_DIR/bin/surface_graph" ]; then
         build_engines >/dev/null 2>&1 || true
     fi
-    export GOFIPS=1
-    export GODEBUG=fips140=on
     "$VENV_PYTHON" blackroute_web.py --cli "$@"
 }
 
@@ -242,8 +278,6 @@ run_simulate_mode() {
     if [ ! -f "$SCRIPT_DIR/bin/web_spider" ] || [ ! -f "$SCRIPT_DIR/bin/surface_graph" ]; then
         build_engines >/dev/null 2>&1 || true
     fi
-    export GOFIPS=1
-    export GODEBUG=fips140=on
     "$VENV_PYTHON" blackroute_web.py --cli --simulate --export "$@"
 }
 
@@ -284,11 +318,11 @@ run_tests() {
     echo "=================================================="
     if command -v go &>/dev/null && [ -f "$SCRIPT_DIR/engines/surface_graph/go.mod" ]; then
         echo "[TEST] Running Go surface_graph unit tests..."
-        (cd "$SCRIPT_DIR/engines/surface_graph" && GOFIPS=1 GODEBUG=fips140=on go test -v ./...)
+        (cd "$SCRIPT_DIR/engines/surface_graph" && go test -v ./...)
     fi
     if command -v cargo &>/dev/null && [ -f "$SCRIPT_DIR/engines/web_spider/Cargo.toml" ]; then
         echo "[TEST] Running Rust web_spider unit tests..."
-        (cd "$SCRIPT_DIR/engines/web_spider" && cargo test --offline)
+        (cd "$SCRIPT_DIR/engines/web_spider" && cargo test --locked --offline)
     fi
     echo "[TEST] Running Python unittest suite..."
     if [ $# -gt 0 ]; then
@@ -342,20 +376,25 @@ case "${1:-run}" in
     fmt)
         run_fmt
         ;;
+    init-admin|init_admin)
+        shift || true
+        run_init_admin "$@"
+        ;;
     --menu|menu)
         echo "=================================================="
         echo "     CYBERNEST LABS: BLACKROUTE-WEB v1.0"
         echo "=================================================="
         echo "Options:"
-        echo "  [1] Launch Mission Control Dashboard (run/serve)"
+        echo "  [1] Launch Main Controls Dashboard (run/serve)"
         echo "  [2] Compile Polyglot Engines (build)"
         echo "  [3] Run CLI Diagnostic Audit (cli)"
         echo "  [4] Run Fault-Injection Simulation (simulate)"
         echo "  [5] Run Automated Test Suite (test)"
         echo "  [6] Build Standalone Linux Executable (build_release)"
-        echo "  [7] Exit"
+        echo "  [7] Initialize or Reset Local Admin Account (init-admin)"
+        echo "  [8] Exit"
         echo "=================================================="
-        read -r -p "Select option [1-7]: " choice
+        read -r -p "Select option [1-8]: " choice
         case "$choice" in
             1) run_application ;;
             2) build_engines ;;
@@ -363,11 +402,12 @@ case "${1:-run}" in
             4) run_simulate_mode ;;
             5) run_tests ;;
             6) build_release ;;
+            7) run_init_admin ;;
             *) exit 0 ;;
         esac
         ;;
     help|--help|-h)
-        echo "Usage: ./dev.sh [setup|build|run|serve|cli|simulate|test|fmt|build_release]"
+        echo "Usage: ./dev.sh [setup|build|run|serve|init-admin|cli|simulate|test|fmt|build_release]"
         ;;
     *)
         run_application "$@"

@@ -1,0 +1,161 @@
+{% extends "layout.html" %}
+
+{% block content %}
+<div class="{% if can_manage_users %}account-layout-grid{% else %}auth-single-shell{% endif %}">
+    <section class="panel">
+        <h2 class="login-title">Account: {{ current_user }} ({{ current_role }})</h2>
+
+        {% if status_message %}
+        <div class="login-status-ok" role="status">{{ status_message }}</div>
+        {% endif %}
+        {% if error_message %}
+        <div class="login-error" role="alert">{{ error_message }}</div>
+        {% endif %}
+
+        <form method="post" action="/account/password" data-pw-validate="true" data-pw-input="new_password" data-pw-confirm="confirm_password" class="mt-8">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <div class="briefing-label">Change Password</div>
+
+            <div class="login-field">
+                <label for="current_password" class="field-label">Current Password</label>
+                <div class="pw-field-row">
+                    <input type="password" id="current_password" name="current_password" autocomplete="current-password" required class="login-input">
+                    <button type="button" class="btn btn-pw-toggle" data-toggle-target="current_password" aria-pressed="false">[SHOW]</button>
+                </div>
+            </div>
+
+            <div class="login-field">
+                <label for="new_password" class="field-label">New Password</label>
+                <div class="pw-field-row">
+                    <input type="password" id="new_password" name="new_password" autocomplete="new-password" minlength="12" required class="login-input">
+                    <button type="button" class="btn btn-pw-toggle" data-toggle-target="new_password" aria-pressed="false">[SHOW]</button>
+                </div>
+            </div>
+
+            <div class="login-field">
+                <label for="confirm_password" class="field-label">Confirm New Password</label>
+                <div class="pw-field-row">
+                    <input type="password" id="confirm_password" name="confirm_password" autocomplete="new-password" minlength="12" required class="login-input">
+                    <button type="button" class="btn btn-pw-toggle" data-toggle-target="confirm_password" aria-pressed="false">[SHOW]</button>
+                </div>
+            </div>
+
+            <div class="pw-policy-box">
+                <div class="pw-strength-badge pw-strength-idle" data-pw-strength="true">STRENGTH: AWAITING INPUT</div>
+                <ul class="pw-checklist">
+                    <li class="pw-check-item pw-pending" data-pw-rule="length">12+ characters</li>
+                    <li class="pw-check-item pw-pending" data-pw-rule="case">Upper &amp; lowercase</li>
+                    <li class="pw-check-item pw-pending" data-pw-rule="digit">Digit (0-9)</li>
+                    <li class="pw-check-item pw-pending" data-pw-rule="symbol">Special symbol</li>
+                    <li class="pw-check-item pw-pending" data-pw-rule="match">Passwords match</li>
+                </ul>
+            </div>
+
+            <button type="submit" class="btn btn-scan login-submit">Update Password</button>
+        </form>
+    </section>
+
+    {% if can_manage_users %}
+    <section class="panel">
+        <h2 class="login-title">Create User</h2>
+        <form method="post" action="/account/users" data-pw-validate="true" data-pw-input="create_pw" data-pw-confirm="create_pw_confirm">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+
+            <div class="auth-two-col">
+                <div class="login-field">
+                    <label for="new_username" class="field-label">Username</label>
+                    <input type="text" id="new_username" name="username" minlength="3" maxlength="64" required placeholder="auditor.ops" class="login-input">
+                </div>
+                <div class="login-field">
+                    <label for="new_role" class="field-label">Role</label>
+                    <select id="new_role" name="role" class="login-input select-dark">
+                        <option value="operator" selected>operator</option>
+                        <option value="viewer">viewer</option>
+                        <option value="exporter">exporter</option>
+                        <option value="admin">admin</option>
+                    </select>
+                </div>
+            </div>
+
+            <div class="auth-two-col">
+                <div class="login-field">
+                    <label for="create_pw" class="field-label">Password</label>
+                    <div class="pw-field-row">
+                        <input type="password" id="create_pw" name="password" minlength="12" required class="login-input">
+                        <button type="button" class="btn btn-pw-toggle" data-toggle-target="create_pw" aria-pressed="false">[SHOW]</button>
+                    </div>
+                </div>
+                <div class="login-field">
+                    <label for="create_pw_confirm" class="field-label">Confirm Password</label>
+                    <div class="pw-field-row">
+                        <input type="password" id="create_pw_confirm" name="confirm_password" minlength="12" required class="login-input">
+                        <button type="button" class="btn btn-pw-toggle" data-toggle-target="create_pw_confirm" aria-pressed="false">[SHOW]</button>
+                    </div>
+                </div>
+            </div>
+
+            <button type="submit" class="btn login-submit">Create User</button>
+        </form>
+
+        <h3 class="briefing-heading mt-8">Users</h3>
+        <div class="br-table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Username</th>
+                        <th>Role</th>
+                        <th>Status</th>
+                        <th>Last Login (UTC)</th>
+                        <th>Actions</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for u in users %}
+                    <tr>
+                        <td><strong>{{ u.username }}</strong></td>
+                        <td><code>{{ u.role }}</code></td>
+                        <td>
+                            {% if not u.is_active %}
+                            <span class="status-pill status-pill-err">DISABLED</span>
+                            {% elif u.is_locked %}
+                            <span class="status-pill status-pill-warn">LOCKED ({{ u.failed_attempts }})</span>
+                            {% else %}
+                            <span class="status-pill status-pill-ok">ACTIVE</span>
+                            {% endif %}
+                        </td>
+                        <td class="col-conf">{{ u.last_login_at }}</td>
+                        <td>
+                            <div class="poc-actions-row">
+                                {% if u.is_locked or u.failed_attempts > 0 %}
+                                <form method="post" action="/account/users/{{ u.id }}/action" class="logout-form-inline">
+                                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                                    <input type="hidden" name="action" value="unlock">
+                                    <button type="submit" class="btn btn-poc">Unlock</button>
+                                </form>
+                                {% endif %}
+                                {% if u.is_active and u.username != current_user %}
+                                <form method="post" action="/account/users/{{ u.id }}/action" class="logout-form-inline">
+                                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                                    <input type="hidden" name="action" value="deactivate">
+                                    <button type="submit" class="btn btn-poc">Disable</button>
+                                </form>
+                                {% elif not u.is_active %}
+                                <form method="post" action="/account/users/{{ u.id }}/action" class="logout-form-inline">
+                                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                                    <input type="hidden" name="action" value="activate">
+                                    <button type="submit" class="btn btn-poc">Enable</button>
+                                </form>
+                                {% endif %}
+                            </div>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </section>
+    {% endif %}
+</div>
+
+<script src="/static/js/auth.js" defer></script>
+{% endblock %}

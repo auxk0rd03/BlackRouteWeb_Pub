@@ -1,4 +1,5 @@
 import argparse
+import getpass
 import json
 import os
 import sys
@@ -11,16 +12,27 @@ from pathlib import Path
 
 import uvicorn
 from fastapi import FastAPI, Request
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.core.auditor_dom import DomAuditor
 from app.core.auditor_secrets import SecretAuditor
+from app.core.auth import (
+    needs_initial_setup,
+    provision_or_reset_cli_admin,
+    validate_password_strength,
+    validate_username,
+)
 from app.core.config import resource_path, settings
 from app.core.database import init_db
 from app.core.engine_bridge import engine_available, run_spider_extractor, run_surface_graph
-from app.core.security import verify_cmmc_controls, verify_host_and_origin, MAX_REQUEST_BODY_BYTES
-from app.routes import home, api
+from app.core.security import (
+    MAX_REQUEST_BODY_BYTES,
+    get_security_posture_report,
+    redact_secrets,
+    verify_host_and_origin,
+)
+from app.routes import api, auth_routes, home
 from routes import archive_api
 
 def find_available_port(start_port: int = 8000, end_port: int = 8100) -> int:
@@ -51,6 +63,11 @@ async def lifespan(app: FastAPI):
     print("==================================================")
     init_db()
     print("[INIT] SQLite Threat Database Initialized.")
+    if needs_initial_setup():
+        print("[ONBOARDING] Initial Administrator account setup required (zero plaintext defaults).")
+        print("[ONBOARDING] Open the browser gateway (/setup) or run './launcher.sh init-admin'.")
+    else:
+        print("[AUTH] Encrypted operator credential vault verified (PBKDF2-SHA256 + AES-256-GCM).")
     yield
     print("[SHUTDOWN] BlackRoute-Web Service Terminated.")
 
@@ -63,10 +80,12 @@ app = FastAPI(
 
 @app.middleware("http")
 async def cwe_hardening_middleware(request: Request, call_next):
-    # CWE-346: Host & Origin Firewall
+    # CWE-346: Host, Origin & Referer Firewall
     host = request.headers.get("host", "127.0.0.1")
     origin = request.headers.get("origin", "")
-    if not verify_host_and_origin(host, origin):
+    referer = request.headers.get("referer", "")
+    sec_fetch_site = request.headers.get("sec-fetch-site", "")
+    if not verify_host_and_origin(host, origin, referer, sec_fetch_site):
         return PlainTextResponse("CWE-346 Access Denied: Invalid Host or Origin", status_code=403)
 
     # CWE-400: Request body capping (64KB default, 2MB for CSV batch upload, 50MB for Teacher JSONL import)
@@ -78,23 +97,54 @@ async def cwe_hardening_middleware(request: Request, call_next):
     else:
         cap = MAX_REQUEST_BODY_BYTES
     cl = request.headers.get("content-length")
-    if cl and int(cl) > cap:
-        return PlainTextResponse("CWE-400 Payload Too Large", status_code=413)
+    if cl is not None:
+        try:
+            cl_val = int(cl)
+        except ValueError:
+            return PlainTextResponse("Invalid Content-Length header", status_code=400)
+        if cl_val < 0:
+            return PlainTextResponse("Invalid Content-Length header", status_code=400)
+        if cl_val > cap:
+            return PlainTextResponse("CWE-400 Payload Too Large", status_code=413)
 
     resp = await call_next(request)
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["X-Frame-Options"] = "DENY"
+    resp.headers["Referrer-Policy"] = "same-origin"
+    resp.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
+    if not path.startswith("/static/"):
+        resp.headers["Cache-Control"] = "no-store"
     resp.headers["Content-Security-Policy"] = (
-        "default-src 'self'; style-src 'self' 'unsafe-inline'; "
-        "script-src 'self' 'unsafe-inline'; img-src 'self' data:; "
-        "font-src 'self' data:; connect-src 'self'"
+        "default-src 'none'; "
+        "script-src 'self'; "
+        "style-src 'self'; "
+        "img-src 'self' data:; "
+        "font-src 'self'; "
+        "connect-src 'self'; "
+        "form-action 'self'; "
+        "base-uri 'self'; "
+        "object-src 'none'; "
+        "frame-ancestors 'none'"
     )
     return resp
+
+
+@app.exception_handler(Exception)
+async def global_exception_handler(request: Request, exc: Exception):
+    import uuid
+    ref_id = uuid.uuid4().hex[:12]
+    print(f"[ERROR] ref={ref_id} path={request.url.path} err={redact_secrets(str(exc))}")
+    return JSONResponse(
+        status_code=500,
+        content={"error": "Internal server error", "reference_id": ref_id},
+    )
+
 
 # Mount static asset directory
 app.mount("/static", StaticFiles(directory=resource_path("app/static")), name="static")
 
 # Mount route controllers
+app.include_router(auth_routes.router)
 app.include_router(home.router)
 app.include_router(api.router, prefix="/api")
 app.include_router(archive_api.router)
@@ -110,7 +160,7 @@ def run_cli_diagnostic() -> int:
     graph_res = run_surface_graph(
         endpoints=extracted_routes,
         headers={"Server": "Uvicorn/BlackRoute-Web", "X-Frame-Options": "DENY", "X-Content-Type-Options": "nosniff"},
-        content="<html><head><title>BlackRoute-Web</title></head><body>Mission Control</body></html>",
+        content="<html><head><title>BlackRoute-Web</title></head><body>Main Controls</body></html>",
         findings=[],
     )
     report = {
@@ -129,16 +179,16 @@ def run_cli_diagnostic() -> int:
             },
         },
         "fips_140_3": {
-            "GOFIPS": os.environ.get("GOFIPS", "1"),
-            "GODEBUG": os.environ.get("GODEBUG", "fips140=on"),
-            "status": "ENFORCED",
+            "fips_validated": False,
+            "status": "NOT_VALIDATED",
+            "note": "No CMVP FIPS 140-3 validated module configuration established in repository build.",
         },
         "cwe_controls": {
-            "CWE-22": "ENFORCED",
-            "CWE-114": "ENFORCED",
-            "CWE-346": "ENFORCED",
-            "CWE-377": "ENFORCED",
-            "CWE-400": "ENFORCED",
+            "CWE-22": "IMPLEMENTED",
+            "CWE-114": "IMPLEMENTED",
+            "CWE-346": "IMPLEMENTED",
+            "CWE-377": "IMPLEMENTED",
+            "CWE-400": "IMPLEMENTED",
         },
         "spider_diagnostic": {
             "target_path": spider_res.get("target_path"),
@@ -148,8 +198,8 @@ def run_cli_diagnostic() -> int:
             "total_routes": graph_res.get("total_routes", 0),
             "risk_score": graph_res.get("risk_score", 0),
         },
-        "cmmc_2_0": verify_cmmc_controls(),
-        "status": "PASS",
+        "security_posture": get_security_posture_report(),
+        "status": "DIAGNOSTIC_COMPLETE",
     }
     print(json.dumps(report, indent=2))
     return 0
@@ -226,6 +276,32 @@ def run_simulation_audit(export_report: bool = True) -> int:
     return 0
 
 
+def run_cli_init_admin(default_user: str = "admin") -> int:
+    """Interactively provision or reset a local administrator account without plaintext files."""
+    init_db()
+    print("==================================================")
+    print("  BLACKROUTE-WEB // LOCAL ADMIN PROVISIONING")
+    print("==================================================")
+    print("[POLICY] Password requires 12+ chars, uppercase, lowercase, digit, and special symbol.")
+    print("[VAULT]  Credentials are sealed via PBKDF2-HMAC-SHA256 (600K) + AES-256-GCM.")
+    try:
+        entered_user = input(f"Administrator username [{default_user}]: ").strip() or default_user
+        clean_user = validate_username(entered_user)
+        password = getpass.getpass("New administrator password (input hidden): ")
+        confirm = getpass.getpass("Confirm administrator password: ")
+        if password != confirm:
+            print("[ERROR] Password confirmation did not match.", file=sys.stderr)
+            return 1
+        validate_password_strength(password, clean_user)
+        status = provision_or_reset_cli_admin(clean_user, password)
+        print(f"[SUCCESS] Administrator '{clean_user}' {status} in encrypted SQLite credential vault.")
+        print("[INFO] Sign in at /login after starting BlackRoute-Web via ./launcher.sh.")
+        return 0
+    except (ValueError, EOFError, KeyboardInterrupt) as exc:
+        print(f"[ERROR] Provisioning aborted: {exc}", file=sys.stderr)
+        return 1
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(
         prog="blackroute_web",
@@ -234,25 +310,47 @@ def parse_args(argv=None):
     parser.add_argument("--cli", action="store_true", help="Execute a deterministic single-sweep CLI diagnostic & compliance audit.")
     parser.add_argument("--simulate", action="store_true", help="Run fault-injection / degraded enterprise attack-surface simulation.")
     parser.add_argument("--export", action="store_true", help="Export offline JSON audit report to Output/simulated_fault_audit.json.")
-    parser.add_argument("--serve", action="store_true", help="Launch the FastAPI/Uvicorn Mission Control dashboard server.")
+    parser.add_argument("--init-admin", action="store_true", help="Interactively create or reset a local administrator account.")
+    parser.add_argument("--admin-user", type=str, default="admin", help="Default username prompt for --init-admin.")
+    parser.add_argument("--serve", action="store_true", help="Launch the FastAPI/Uvicorn Main Controls dashboard server.")
     parser.add_argument("--port", type=int, default=0, help="Explicit loopback TCP port override.")
     return parser.parse_args(argv)
 
 
 if __name__ == "__main__":
     args = parse_args()
+    if args.init_admin:
+        raise SystemExit(run_cli_init_admin(default_user=args.admin_user))
     if args.simulate:
         raise SystemExit(run_simulation_audit(export_report=True if (args.export or args.simulate) else False))
     if args.cli:
         raise SystemExit(run_cli_diagnostic())
 
+    init_db()
     port = args.port if args.port > 0 else find_available_port()
-    dashboard_url = f"http://127.0.0.1:{port}"
+    tls_cert = os.environ.get("BLACKROUTE_TLS_CERTFILE", "").strip()
+    tls_key = os.environ.get("BLACKROUTE_TLS_KEYFILE", "").strip()
+    use_tls = bool(tls_cert and tls_key)
+    scheme = "https" if use_tls else "http"
+    dashboard_url = f"{scheme}://127.0.0.1:{port}"
 
     print(f"[RECON] Resource allocated. Dashboard: {dashboard_url}")
+    if needs_initial_setup():
+        print("--------------------------------------------------")
+        print("[SETUP REQUIRED] No operator accounts provisioned yet.")
+        print(f"  1. Web Onboarding Wizard : {dashboard_url}/setup")
+        print("  2. Terminal Provisioning : ./launcher.sh init-admin")
+        print("  3. Headless Env Bootstrap: BLACKROUTE_ADMIN_USER / BLACKROUTE_ADMIN_PASSWORD")
+        print("--------------------------------------------------")
+    else:
+        print(f"[AUTH] Sign in at {dashboard_url}/login (use './launcher.sh init-admin' to reset access).")
 
     # Launch browser interface asynchronously
     threading.Thread(target=open_browser, args=(dashboard_url,), daemon=True).start()
 
-    # Launch Uvicorn
-    uvicorn.run(app, host="127.0.0.1", port=port, reload=False)
+    # Launch Uvicorn (with native TLS if cert & key are configured)
+    uvicorn_kwargs = {"host": "127.0.0.1", "port": port, "reload": False}
+    if use_tls:
+        uvicorn_kwargs["ssl_certfile"] = tls_cert
+        uvicorn_kwargs["ssl_keyfile"] = tls_key
+    uvicorn.run(app, **uvicorn_kwargs)

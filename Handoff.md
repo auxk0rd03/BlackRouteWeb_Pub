@@ -2,14 +2,14 @@
 
 ## Document Purpose & Scope
 
-This document serves as the primary technical handover, architecture specification, and developer onboarding reference for **BlackRoute-Web** (`Active_Dev/BlackRoute-Web-Linux_VersionPopOS`). It details the end-to-end architecture, explains the role of every file in the codebase, describes how each component interacts within the broader system, and provides actionable guides for extending rules, modifying engines, and maintaining the platform.
+This document serves as the primary technical handover, architecture specification, and developer onboarding reference for **BlackRoute-Web**. It details the end-to-end architecture, explains the role of every file in the codebase, describes how each component interacts within the broader system, and provides actionable guides for extending rules, modifying engines, and maintaining the platform.
 
 ---
 
 ## 1. Complete Codebase Directory Tree
 
 ```text
-BlackRoute-Web-Linux_VersionPopOS/
+BlackRouteWeb_Pub/
 ├── .dockerignore                       # Docker build context exclusion rules
 ├── .gitignore                          # Git ignore rules (binaries, venvs, databases, Output/Targ*, cache)
 ├── BlackRouteWebToDo.md                # Enterprise ML Lakehouse & QA engineering tracking ledger
@@ -35,17 +35,21 @@ BlackRoute-Web-Linux_VersionPopOS/
 │   │   ├── __init__.py                 # Core package marker
 │   │   ├── config.py                   # Global settings, paths, timeouts & PyInstaller resolution
 │   │   ├── database.py                 # Dual-path SQLite WAL lakehouse schema, migrations & cURL storage
-│   │   ├── security.py                 # SSRF firewall, CWE-22/346, AES-256-GCM, Ed25519 & CMMC controls
+│   │   ├── security.py                 # SSRF firewall, CWE-22/346, AES-256-GCM, ECDSA P-256 & posture reporting
 │   │   ├── auditor_headers.py          # Directive-aware CSP, HSTS, two-tier CORS, Clickjacking & Cookie engine
 │   │   ├── auditor_secrets.py          # Shannon entropy & high-confidence token/credential leak detector
 │   │   ├── auditor_api_routes.py       # OpenAPI/Swagger, GraphQL, Actuators & Git metadata probes
 │   │   ├── auditor_dom.py              # Client-side DOM XSS sinks & unvalidated postMessage audits
 │   │   ├── auditor_ast_context.py      # Contextual AST reflection analyzer (Module 3)
+│   │   ├── audit_log.py                # Hash-chained, ECDSA-P256-signed SQLite & JSONL audit trail
+│   │   ├── auth.py                     # Zero-plaintext onboarding, RBAC, PBKDF2 + AES-256-GCM credential vault
 │   │   ├── engine_bridge.py            # Resilient boundary-aware IPC adapter for Rust/Go binaries
 │   │   ├── feature_extractor.py        # App-scoped re-export of services/feature_extractor.py
+│   │   ├── http_client.py              # Strict TLS >= 1.2 & IP-pinned SSRF-protected HTTPX transport
 │   │   └── scanner.py                  # Master audit orchestrator, cURL generator & SSE log broadcaster
 │   ├── routes/
 │   │   ├── __init__.py                 # Routes package marker
+│   │   ├── auth_routes.py              # First-run setup (/setup), login/logout, and /ui/account console
 │   │   ├── home.py                     # HTML dashboard, SYS.01 archive console & favicon router
 │   │   ├── archive_api.py              # App-scoped re-export of routes/archive_api.py
 │   │   └── api.py                      # REST endpoints: scan trigger, SSE streaming, SARIF/STIX/TAXII export
@@ -53,12 +57,18 @@ BlackRoute-Web-Linux_VersionPopOS/
 │   │   ├── CyberNestLabsLogo.png       # Web asset brand logo
 │   │   ├── brand.css                   # CyberNest Labs corporate header styles
 │   │   ├── synth-ledger.css            # Crimson-ledger UI stylesheet
-│   │   ├── terminal.css                # Dark military-industrial cyberpunk theme & tables
+│   │   ├── terminal.css                # Dark military-industrial theme & tables
 │   │   ├── css/blackroute-synth.css    # Vendored loopback-sovereign SYS.01 stylesheet
+│   │   ├── css/dashboard.css           # Enterprise auditing palette, auth gateway & strict-CSP layout styles
 │   │   ├── fonts/JetBrainsMono.woff2   # Vendored loopback monospace font
-│   │   └── js/htmx.min.js              # Vendored loopback HTMX runtime
+│   │   └── js/
+│   │       ├── auth.js                 # Strict-CSP password reveal toggles & live 5-rule policy checker
+│   │       ├── dashboard.js            # Strict-CSP DOM textContent SSE renderer & PoC actions
+│   │       └── htmx.min.js             # Vendored loopback HTMX runtime
 │   └── templates/
-│       ├── layout.html                 # Jinja2 master HTML layout with vendored HTMX loader
+│       ├── layout.html                 # Jinja2 master HTML layout with vendored HTMX loader & topbar nav
+│       ├── login.html                  # Enterprise Authentication Gateway & Step 01 Initial Setup Wizard
+│       ├── account.html                # Self-service password rotation & admin RBAC user directory
 │       ├── index.html                  # Jinja2 dashboard with EventSource SSE & 1-click cURL PoC copy
 │       ├── archive_console.html        # Lakehouse & MassExport HTMX console
 │       └── partials/triage_queue.html  # Active learning human review queue partial
@@ -108,7 +118,8 @@ BlackRoute-Web-Linux_VersionPopOS/
     ├── test_audit.py                   # Unit & QA regression tests (CORS/CSP/cookies/CVSS/PDF/cURL/sandbox)
     ├── test_enterprise_signatures.py   # Go engine Akamai/Adobe/Tealium signature verification
     ├── test_lakehouse_archive.py       # Lakehouse schema, 100k zero-OOM stream & distillation loop tests
-    └── test_pipeline_e2e.py            # End-to-end integration test (single & batch pipeline, isolated temp sandbox)
+    ├── test_pipeline_e2e.py            # End-to-end integration test (single & batch pipeline, isolated temp sandbox)
+    └── test_security_remediation.py    # Auth, RBAC, onboarding, AES-256-GCM, TLS/SSRF, CSP, audit chain & SBOM gates
 ```
 
 ---
@@ -133,24 +144,26 @@ BlackRoute-Web-Linux_VersionPopOS/
 - **Role**: Build context filter preventing unneeded local files (`.venv`, `target/`, `.git`, `*.db`) from polluting the Docker build daemon context.
 
 #### `blackroute_web.py`
-- **Role**: Primary application server entrypoint and dynamic port binder.
+- **Role**: Primary application server entrypoint, CLI diagnostic/simulation runner, `--init-admin` account provisioner, and dynamic port binder.
 - **What It Does**:
-  1. Dynamically scans local ports in range `8000–8100` (`find_available_port`).
+  1. Dynamically scans local ports prioritizing `127.0.0.1:8090` (fallback `8000–8100`, `find_available_port`).
   2. Spawns an asynchronous background thread (`open_browser`) that opens the operating system's default browser after 1.5 seconds.
-  3. Defines the FastAPI `lifespan` context manager, printing the boot sequence banner and initializing SQLite tables via `init_db()`.
-  4. Mounts `/static` files and registers `home.router` and `api.router` (prefixed with `/api`).
-  5. Boots Uvicorn without auto-reload (`reload=False`) to ensure compatibility with PyInstaller standalone compilation.
-- **How to Modify**: Adjust port scan ranges or change host binding to `0.0.0.0` for remote container access.
+  3. Defines the FastAPI `lifespan` context manager, printing the boot sequence banner, initializing SQLite tables via `init_db()`, and printing first-run onboarding instructions if `needs_initial_setup()` is `True`.
+  4. Provides `--init-admin` (`run_cli_init_admin()`) using echo-masked `getpass.getpass()` to provision or reset a local `admin` account without plaintext files.
+  5. Mounts `/static` files, registers `auth_routes.router`, `home.router`, `api.router` (`/api`), and `archive_api.router`, and boots Uvicorn (`reload=False`).
+- **How to Modify**: Adjust port scan ranges or configure native TLS via `BLACKROUTE_TLS_CERTFILE` / `BLACKROUTE_TLS_KEYFILE`.
 
-#### `launcher.sh`
-- **Role**: Unified Linux CLI runner, environment manager, engine compiler, and test runner.
+#### `launcher.sh` / `dev.sh`
+- **Role**: Unified Linux CLI runner, environment manager, engine compiler, admin provisioner (`init-admin`), and test runner.
 - **What It Does**:
-  - `setup_venv`: Detects system Python 3, initializes `.venv` if absent, and installs dependencies from `requirements.txt`.
+  - `setup_venv`: Detects system Python 3, initializes `.venv` if absent, and installs hash-verified dependencies from `requirements.lock` (or `requirements.txt` fallback).
   - `run_application`: Invokes `setup_venv` and boots `blackroute_web.py`.
-  - `build_engines`: Compiles Rust `web_spider` (`cargo build --release --offline`) and Go `surface_graph` (`go build -ldflags="-s -w"`), moving binaries to `bin/`.
+  - `run_init_admin` (`./launcher.sh init-admin`): Invokes `setup_venv` and runs `blackroute_web.py --init-admin`.
+  - `restore_real_user_ownership`: Reclaims ownership for `SUDO_USER` on `.cache/blackroute_web`, `bin/`, `data/`, `.venv/`, `blackroute_web.db*`, and `SBOM*` if launched via `sudo`.
+  - `build_engines`: Compiles Rust `web_spider` (`cargo build --release --locked --offline`) and Go `surface_graph` (`go build -ldflags="-s -w"`), moving binaries to `bin/` and regenerating signed SBOMs.
   - `build_release`: Bundles the application into a single Linux binary (`dist/BlackRoute_Web_v1.0`) via PyInstaller.
-  - `run_tests` (`./launcher.sh test`): Verifies `.venv` and executes the unit and E2E test suites through `.venv/bin/python -m unittest`.
-  - Interactive menu: Provides a numbered selection menu if invoked without arguments.
+  - `run_tests` (`./launcher.sh test`): Verifies `.venv` and executes Go, Rust, and Python `unittest` suites.
+  - Interactive menu: Provides a numbered selection menu (`1-8`, including `init-admin`) when invoked with `--menu`.
 - **How to Modify**: Add new compiler flags or additional pre-flight diagnostic checks.
 
 #### `launcher.bat`
@@ -316,9 +329,20 @@ BlackRoute-Web-Linux_VersionPopOS/
 
 ### Presentation & Threat Intelligence (`app/routes/`, `app/templates/`, `app/static/`, `Sources/`)
 
+#### `app/routes/auth_routes.py`
+- **Role**: First-run administrator provisioning, operator authentication, and RBAC account governance router.
+- **What It Does**:
+  - `GET /login`, `GET /setup`, `POST /setup`: Serves the enterprise Authentication Gateway (`login.html`) and renders Step 01 Initial Administrator Account Setup when `needs_initial_setup()` is `True`. Validates pre-login HMAC CSRF tokens, enforces 12+ char complexity, atomically initializes the first `admin` account (`BEGIN IMMEDIATE`), and permanently locks `/setup` once initialized.
+  - `POST /login`, `POST /logout`, `GET /api/auth/setup-status`, `GET /api/auth/me`: Manages `HttpOnly; SameSite=Strict` sessions, brute-force lockout feedback, and session revocation.
+  - `GET /ui/account`, `POST /account/password`, `POST /account/users`, `POST /account/users/{user_id}/action`: Provides self-service password rotation (revoking other active sessions) and `admin`-only (`user:manage`) operator provisioning, unlock, and activation/deactivation.
+
+#### `app/templates/login.html` & `app/templates/account.html` & `app/static/js/auth.js`
+- **Role**: Strict-CSP Authentication Gateway, First-Run Onboarding Wizard, and Operator Governance Console.
+- **What It Does**: Renders CyberNest Labs security posture telemetry, supported initialization methods, RBAC role overview, live 5-point password strength checklist, and `[SHOW]`/`[HIDE]` credential toggles using pure DOM `textContent`/`classList` operations (zero inline scripts or styles).
+
 #### `app/routes/home.py`
 - **Role**: Dashboard view router.
-- **What It Does**: Serves `index.html` with Starlette 0.36+ keyword syntax (`request=request, name="index.html", context={...}`) and handles `/favicon.ico`.
+- **What It Does**: Serves `index.html` with Starlette 0.36+ keyword syntax (`request=request, name="index.html", context={...}`), passes `onboarding_complete` banner state, renders `/ui/archive` and `/ui/triage-queue`, and handles `/favicon.ico`.
 
 #### `app/routes/api.py`
 - **Role**: REST API endpoints for single and batch scanning, HTMX mode switching, log streaming, and threat intelligence export.
@@ -335,7 +359,7 @@ BlackRoute-Web-Linux_VersionPopOS/
   - `GET /api/export/taxii`: Builds a TAXII 2.1 collection envelope containing threat indicators.
 
 #### `app/templates/index.html`
-- **Role**: Real-time mission control dashboard.
+- **Role**: Real-time Main Controls dashboard.
 - **What It Does**:
   - **Left Column**: Live engine status badges, **HTMX Input Mode Toggle (`SINGLE TARGET` vs. `BATCH IMPORT (.CSV / LIST)`)**, target submission form, **Stealth Protocol toggle** (enabled by default for low SOC footprint), Shadow Mode toggle, Local Staging Mode toggle, **Authorized Engagement ID input** (`X-Security-Engagement`), Advanced Auth drawer, `[DOWNLOAD BATCH ZIP]` export trigger, and real-time scrolling console log container with live `SSE CONNECTED` indicator.
   - **Right Column**: Interactive results grid with severity badges, confidence scores, 1-click `[COPY cURL PoC]` and `[COPY HTML PoC]` buttons for instant HackerOne triage, expandable command drawers, and one-click report export actions (including Batch ZIP download when `Output/Targ*` artifacts are present).
@@ -762,10 +786,13 @@ With noise filtering and deduplication active, the actual attack surface is now 
 # 2. Recompile Rust and Go engines into bin/ (web_spider[.exe], surface_graph[.exe])
 ./dev.sh build        # Windows: dev.bat build
 
-# 3. Launch development server locally (127.0.0.1)
+# 3. Launch development server locally (127.0.0.1:8090)
 ./dev.sh run          # Windows: dev.bat run
 
-# 4. Run single-sweep CLI diagnostic & CMMC 2.0 L2 verification
+# 3b. Provision or reset local administrator account (hidden terminal prompt)
+./dev.sh init-admin   # Windows: dev.bat init-admin
+
+# 4. Run single-sweep CLI diagnostic & security posture audit
 ./dev.sh cli          # Windows: dev.bat cli
 
 # 5. Run fault-injection simulation & export Output/simulated_fault_audit.json
@@ -793,8 +820,9 @@ docker-compose logs -f
 | :--- | :--- | :--- | :--- |
 | **`setup`** | `./dev.sh setup` | `dev.bat setup` | Verifies `go`, `cargo`, `python3`, initializes `.venv`, and installs `requirements.txt`. |
 | **`build`** | `./dev.sh build` | `dev.bat build` | Compiles `bin/web_spider[.exe]` (Rust) and `bin/surface_graph[.exe]` (Go `GOFIPS=1`) + regenerates SBOMs. |
-| **`run` / `serve`** | `./dev.sh run` | `dev.bat run` | Launches the FastAPI/HTMX Mission Control server on `127.0.0.1` (`8000–8100`). |
-| **`cli`** | `./dev.sh cli` | `dev.bat cli` | Executes a deterministic single-sweep CLI diagnostic, engine health, and CMMC 2.0 L2 compliance audit. |
+| **`run` / `serve`** | `./dev.sh run` | `dev.bat run` | Launches the FastAPI/HTMX Main Controls server on `127.0.0.1` (`8090`, fallback `8000–8100`). |
+| **`init-admin`** | `./dev.sh init-admin` | `dev.bat init-admin` | Interactively creates or resets a local `admin` account via hidden `getpass` input. |
+| **`cli`** | `./dev.sh cli` | `dev.bat cli` | Executes a deterministic single-sweep CLI diagnostic, engine health, and security posture audit. |
 | **`simulate`** | `./dev.sh simulate` | `dev.bat simulate` | Runs fault-injection / degraded enterprise attack-surface simulation and writes `Output/simulated_fault_audit.json`. |
 | **`test`** | `./dev.sh test` | `dev.bat test` | Executes Go (`go test`), Rust (`cargo test`), and Python (`unittest`) verification suites. |
 | **`fmt`** | `./dev.sh fmt` | `dev.bat fmt` | Formats Go (`go fmt ./...`) and Rust (`cargo fmt`) polyglot engines. |
@@ -847,6 +875,41 @@ docker-compose logs -f
   # Emit live POSIX WAL & loopback status bar fragment
   ./scripts/sys_telemetry.sh data/blackroute_archive.db
   ```
+
+---
+
+## 9. Initial Account Setup, Zero-Plaintext Encrypted Credential Store & Enterprise RBAC Architecture
+
+**Objective**: Eliminate silent random-password generation and plaintext `bootstrap_admin.txt` files on disk, provide an intuitive and auditable first-run onboarding experience when launching `./launcher.sh`, and harden credential storage and operator lifecycle management to enterprise security auditing standards.
+
+### 9.1 Initialization State Machine & Onboarding Paths (`app/core/auth.py`, `app/routes/auth_routes.py`, `blackroute_web.py`)
+1. **Empty Store Detection (`needs_initial_setup()`)**:
+   - On startup (`lifespan`, `__main__`, `GET /login`, `GET /setup`, `GET /api/auth/setup-status`), `init_auth_store()` initializes the `users` and `sessions` SQLite WAL tables (`0600` permissions) and atomically shreds (`0x00` overwrite + `fsync` + `unlink`) any legacy `bootstrap_admin.txt` left in `${BLACKROUTE_CACHE_DIR}`.
+   - If `SELECT COUNT(*) FROM users` is `0` and `BLACKROUTE_ADMIN_PASSWORD` is unset, BlackRoute-Web does **not** fabricate a default account; instead, it enters `setup_required=True` mode and prints clear terminal onboarding instructions.
+2. **Three Supported Provisioning Flows**:
+   - **Web Onboarding Wizard (`GET /setup`, `POST /setup`, `/login`)**: Displays **Step 01 // Initial System Provisioning** with live password policy feedback (`app/static/js/auth.js`). `initialize_first_admin()` opens SQLite with `isolation_level=None` and acquires a `BEGIN IMMEDIATE` write lock to prevent TOCTOU race conditions; if any user already exists, it rolls back and raises `PermissionError` (`HTTP 403`). Successful submission creates an authenticated `admin` session and redirects (`303`) to `/?onboarding=complete`.
+   - **CLI Provisioning / Recovery (`./launcher.sh init-admin` / `blackroute_web.py --init-admin`)**: Uses `getpass.getpass()` (echo disabled; passwords are never passed via CLI arguments) and `provision_or_reset_cli_admin()` to create or reset a local `admin` account, resetting lockouts and revoking stale sessions.
+   - **Headless Env Bootstrap (`BLACKROUTE_ADMIN_USER` + `BLACKROUTE_ADMIN_PASSWORD`)**: Provisions the initial `admin` user when `users` is empty after enforcing username and password strength policies.
+
+### 9.2 Zero-Plaintext Encrypted Credential & Session Storage (`app/core/auth.py`, `app/core/security.py`)
+- **Password Policy**: `validate_username()` enforces `^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$`. `validate_password_strength()` enforces 12–256 characters, uppercase + lowercase + digit + special symbol, non-equality to username, and rejection of common weak passwords.
+- **Two-Layer Verifier Sealing (`seal_password_verifier` / `verify_sealed_password`)**:
+  - Passwords are stretched with `PBKDF2-HMAC-SHA256` (`600,000` iterations, 16-byte `secrets.token_bytes` salt).
+  - The resulting PBKDF2 string is encrypted with `encrypt_sensitive_field()` (`AES-256-GCM`) bound to `aad=b"BLACKROUTE-USER-VERIFIER-V1:<lowercase_username>"`. Any ciphertext tampering or cross-user database row swap fails GCM tag authentication (`False`, fail closed). Legacy `pbkdf2_sha256$` hashes are transparently upgraded to `ENC:AES256GCM:` upon valid login.
+- **Encrypted Profile & Session Tokens**:
+  - `users.encrypted_profile` stores operator metadata (`display_name`, `organization`, `provisioning_source`, `password_rotated_at`) sealed with `AES-256-GCM` (`aad=b"BLACKROUTE-USER-PROFILE-V1:<lowercase_username>"`).
+  - `sessions.session_id_hash` stores `SHA-256(raw_cookie_token)`, and `sessions.csrf_token` is sealed at rest with `AES-256-GCM` (`aad=b"BLACKROUTE-SESSION-CSRF-V1"`).
+- **Side-Channel & Brute-Force Defenses**:
+  - `authenticate_user()` executes `_dummy_pbkdf2_delay()` (600,000 PBKDF2 iterations) when a username is missing, inactive, or locked (`CWE-208` timing equalization), and locks accounts for 15 minutes after 5 failed attempts.
+  - All `AUTH_INITIAL_SETUP`, `AUTH_ENV_BOOTSTRAP`, `AUTH_CLI_ADMIN_PROVISIONED`, `AUTH_LOGIN`, `AUTH_PASSWORD_CHANGED`, `USER_PROVISIONED`, and `USER_ACCOUNT_MODIFIED` events are committed to the `ECDSA P-256` hash-chained `audit_events` store after closing the auth transaction.
+
+### 9.3 In-App Account & RBAC Governance Console (`app/templates/account.html`, `app/routes/auth_routes.py`)
+- **`GET /ui/account` & `POST /account/password`**: Displays the active operator's role, granted permission matrix, and self-service password rotation form (`change_user_password()` revokes all other sessions for that user).
+- **`POST /account/users` & `POST /account/users/{user_id}/action`**: Gated by `require_permission("user:manage")` (`admin` role only) + `verify_csrf`, enabling operator creation (`admin`, `operator`, `exporter`, `viewer`), lockout clearing (`unlock`), and account enable/disable (`activate` / `deactivate`, protecting against self-deactivation or disabling the last active `admin`).
+
+### 9.4 Path Ownership Resilience (`app/core/config.py`, `dev.sh`)
+- `dev.sh` exports `BLACKROUTE_CACHE_DIR="${REAL_HOME}/.cache/blackroute_web"` and runs `restore_real_user_ownership()` when invoked under `sudo`.
+- If `data/` or `blackroute_web.db` in the project root is inaccessible to the current non-root UID (e.g., from an earlier `sudo` execution), `Settings` in `app/core/config.py` prints a diagnostic warning and falls back to `${BLACKROUTE_CACHE_DIR}` (`0o700`) so non-privileged launches continue smoothly.
 
 ---
 *CyberNest Labs Internal Application — Authorized Security Engineering Standard.*

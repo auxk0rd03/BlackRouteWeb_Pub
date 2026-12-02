@@ -3,6 +3,53 @@ import sys
 import tempfile
 from pathlib import Path
 
+_WARNED_FALLBACK_PATHS: set[str] = set()
+
+
+def _fallback_cache_root() -> Path:
+    custom = os.environ.get("BLACKROUTE_CACHE_DIR", "").strip()
+    base = Path(custom) if custom else (Path.home() / ".cache" / "blackroute_web")
+    base.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return base
+
+
+def _warn_permission_fallback(default_target: Path, fallback_target: Path) -> None:
+    key = str(default_target)
+    if key in _WARNED_FALLBACK_PATHS:
+        return
+    _WARNED_FALLBACK_PATHS.add(key)
+    print(
+        f"[WARN] Default path '{default_target}' is not writable by UID {os.getuid()}; "
+        f"falling back to '{fallback_target}'. To restore project-local storage, run: "
+        "sudo chown -R $(whoami) data blackroute_web.db",
+        file=sys.stderr,
+    )
+
+
+def _resolve_writable_dir(default_dir: Path, fallback_subdir: str) -> Path:
+    """Use default_dir when accessible, or fall back to user enclave cache if root-owned."""
+    if default_dir.exists():
+        if os.access(default_dir, os.R_OK | os.W_OK | os.X_OK):
+            return default_dir
+    elif default_dir.parent.exists() and os.access(default_dir.parent, os.W_OK | os.X_OK):
+        return default_dir
+    fallback = _fallback_cache_root() / fallback_subdir
+    fallback.mkdir(parents=True, exist_ok=True, mode=0o700)
+    _warn_permission_fallback(default_dir, fallback)
+    return fallback
+
+
+def _resolve_writable_file(default_file: Path, fallback_name: str) -> Path:
+    """Use default_file when accessible, or fall back to user enclave cache if root-owned."""
+    if default_file.exists():
+        if os.access(default_file, os.R_OK | os.W_OK):
+            return default_file
+    elif default_file.parent.exists() and os.access(default_file.parent, os.W_OK | os.X_OK):
+        return default_file
+    fallback = _fallback_cache_root() / fallback_name
+    _warn_permission_fallback(default_file, fallback)
+    return fallback
+
 def resource_path(relative_path: str) -> str:
     """Get absolute path to resource, works for dev and for PyInstaller. Enforces base directory confinement."""
     if "\x00" in str(relative_path):
@@ -34,9 +81,14 @@ class Settings:
         EXEC_DIR = Path(__file__).resolve().parent.parent.parent
 
     DB_NAME = "blackroute_web.db"
-    DB_PATH = Path(os.environ.get("BLACKROUTE_DB_PATH", str(EXEC_DIR / DB_NAME)))
-    DATA_DIR = Path(os.environ.get("BLACKROUTE_DATA_DIR", str(EXEC_DIR / "data")))
+    _env_db_path = os.environ.get("BLACKROUTE_DB_PATH", "").strip()
+    DB_PATH = Path(_env_db_path) if _env_db_path else _resolve_writable_file(EXEC_DIR / DB_NAME, DB_NAME)
+    _env_data_dir = os.environ.get("BLACKROUTE_DATA_DIR", "").strip()
+    DATA_DIR = Path(_env_data_dir) if _env_data_dir else _resolve_writable_dir(EXEC_DIR / "data", "data")
     ARCHIVE_DB_PATH = Path(os.environ.get("BLACKROUTE_ARCHIVE_DB_PATH", str(DATA_DIR / "blackroute_archive.db")))
+    REPORTS_DIR = Path(os.environ.get("BLACKROUTE_REPORTS_DIR", str(DATA_DIR / "reports")))
+    AUDIT_DIR = Path(os.environ.get("BLACKROUTE_AUDIT_DIR", str(DATA_DIR / "audit")))
+    CA_BUNDLE_PATH = os.environ.get("BLACKROUTE_CA_BUNDLE") or os.environ.get("SSL_CERT_FILE")
     INIT_SQL_PATH = BASE_DIR / "db" / "init_db.sql"
 
     # Compiled Polyglot Engine Binaries (Rust / Go)

@@ -3,6 +3,7 @@ import collections
 import datetime
 import hashlib
 import html
+import json
 import os
 import re
 import shutil
@@ -20,12 +21,15 @@ import httpx
 from bs4 import BeautifulSoup
 
 from app.core.config import settings
+from app.core.http_client import create_safe_async_client, safe_request
 from app.core.security import (
     validate_target_url,
     normalize_target_url,
     resolve_sandboxed_path,
     sanitize_filename,
     is_safe_subresource_url,
+    redact_secrets,
+    redact_url_secrets,
 )
 from app.core.database import save_scan_record
 from app.core.engine_bridge import (
@@ -122,15 +126,15 @@ def generate_target_output_artifacts(
 
     # 2. Write or copy PDF Report: BlackRoute_Web_Report_<YYYYMMDD_HHMMSS>.pdf
     pdf_filename = ""
-    static_root = settings.STATIC_DIR.resolve()
-    os.makedirs(static_root, exist_ok=True)
+    reports_root = settings.REPORTS_DIR.resolve()
+    os.makedirs(reports_root, mode=0o700, exist_ok=True)
     if existing_pdf_filename:
         try:
             safe_existing = sanitize_filename(str(existing_pdf_filename), allowed_extensions=(".pdf",))
-            static_pdf_path = resolve_sandboxed_path(static_root, safe_existing)
-            if static_pdf_path.is_file() and not static_pdf_path.is_symlink():
+            report_pdf_path = resolve_sandboxed_path(reports_root, safe_existing)
+            if report_pdf_path.is_file() and not report_pdf_path.is_symlink():
                 dest_pdf_path = resolve_sandboxed_path(targ_dir, safe_existing)
-                shutil.copy2(static_pdf_path, dest_pdf_path)
+                shutil.copy2(report_pdf_path, dest_pdf_path)
                 pdf_filename = safe_existing
         except (ValueError, OSError):
             pdf_filename = ""
@@ -138,11 +142,12 @@ def generate_target_output_artifacts(
     if not pdf_filename:
         generated_name = generate_web_report(report_data, output_dir=str(targ_dir))
         pdf_filename = sanitize_filename(generated_name, allowed_extensions=(".pdf",))
-        # Ensure copy in STATIC_DIR for dashboard viewing
+        # Store copy in restricted REPORTS_DIR for authenticated downloads (never public /static/)
         try:
             src_pdf = resolve_sandboxed_path(targ_dir, pdf_filename)
-            dst_pdf = resolve_sandboxed_path(static_root, pdf_filename)
+            dst_pdf = resolve_sandboxed_path(reports_root, pdf_filename)
             shutil.copy2(src_pdf, dst_pdf)
+            os.chmod(dst_pdf, 0o600)
         except (ValueError, OSError):
             pass
 
@@ -411,14 +416,18 @@ class WebScanner:
         self.crawl_notes: str = ""
 
     def log(self, message: str, log_type: str = "info") -> None:
-        """Append log to buffer and broadcast in real time to SSE streams."""
-        safe_type = html.escape(log_type)
-        safe_message = html.escape(str(message))
-        entry = f'<div class="log-entry {safe_type}">[{safe_type.upper()}] {safe_message}</div>'
+        """Append redacted structured JSON log to buffer and broadcast in real time to SSE streams."""
+        safe_type = re.sub(r"[^a-z0-9_-]", "", str(log_type or "info").lower()) or "info"
+        redacted_message = redact_secrets(str(message))
+        entry = json.dumps({
+            "type": "log",
+            "level": safe_type,
+            "message": redacted_message,
+        })
         with LOGS_LOCK:
             SCAN_LOGS.append(entry)
         broadcast_log(entry)
-        print(f"[{safe_type.upper()}] {message}")
+        print(f"[{safe_type.upper()}] {redacted_message}")
 
     async def _execute_auth_macros(self, client: httpx.AsyncClient) -> bool:
         """Execute authentication macros to establish session."""
@@ -456,14 +465,34 @@ class WebScanner:
                 else:
                     headers = {}
                 
-                # Make the authentication request
+                # Make the authentication request via safe redirect/SSRF handler
                 if method == "POST":
                     if json_data:
-                        resp = await client.post(url, json=json_data, headers=headers)
+                        resp = await safe_request(
+                            client,
+                            "POST",
+                            url,
+                            allow_local_staging=self.local_staging,
+                            json=json_data,
+                            headers=headers,
+                        )
                     else:
-                        resp = await client.post(url, data=data, headers=headers)
+                        resp = await safe_request(
+                            client,
+                            "POST",
+                            url,
+                            allow_local_staging=self.local_staging,
+                            data=data,
+                            headers=headers,
+                        )
                 else:
-                    resp = await client.get(url, headers=headers)
+                    resp = await safe_request(
+                        client,
+                        "GET",
+                        url,
+                        allow_local_staging=self.local_staging,
+                        headers=headers,
+                    )
                 
                 # Extract session token if specified
                 if extract_token and resp.status_code == 200:
@@ -479,9 +508,9 @@ class WebScanner:
                         
                         if token:
                             self.session_token = str(token).replace("\r", "").replace("\n", "").replace("\x00", "").strip()
-                            self.log(f"Extracted session token from {url}", "success")
+                            self.log(f"Extracted session token from {redact_url_secrets(url)}", "success")
                     except Exception as e:
-                        self.log(f"Failed to extract token: {e}", "warn")
+                        self.log(f"Failed to extract token: {redact_secrets(str(e))}", "warn")
                 
                 # Extract cookies if specified
                 if extract_cookies and resp.status_code == 200:
@@ -490,10 +519,10 @@ class WebScanner:
                             self.session_cookies[cookie_name] = resp.cookies[cookie_name]
                             self.log(f"Extracted cookie: {cookie_name}", "info")
                 
-                self.log(f"Auth macro executed: {method} {url} -> {resp.status_code}", "info")
+                self.log(f"Auth macro executed: {method} {redact_url_secrets(url)} -> {resp.status_code}", "info")
                 
             except Exception as e:
-                self.log(f"Auth macro failed: {e}", "error")
+                self.log(f"Auth macro failed: {redact_secrets(str(e))}", "error")
                 return False
         
         return True
@@ -558,13 +587,21 @@ class WebScanner:
 
         report_file = ""
         if self.generate_pdf:
+            reports_root = settings.REPORTS_DIR.resolve()
+            os.makedirs(reports_root, mode=0o700, exist_ok=True)
             loop = asyncio.get_running_loop()
             report_file = await loop.run_in_executor(
                 None,
                 generate_web_report,
                 report_data,
-                str(settings.STATIC_DIR)
+                str(reports_root)
             )
+            try:
+                pdf_p = resolve_sandboxed_path(reports_root, sanitize_filename(report_file, allowed_extensions=(".pdf",)))
+                if pdf_p.exists() and not pdf_p.is_symlink():
+                    os.chmod(pdf_p, 0o600)
+            except (ValueError, OSError):
+                pass
             self.report_file = report_file
             self.log(f"VIDS PDF Report Generated: {report_file}", "success")
         else:
@@ -592,7 +629,7 @@ class WebScanner:
             self.scan_id = scan_id
             self.log("Scan record persisted to local SQLite database with cURL commands.", "info")
         except Exception as db_err:
-            self.log(f"Database Persistence Warning: {db_err}", "warn")
+            self.log(f"Database Persistence Warning: {redact_secrets(str(db_err))}", "warn")
 
         if self.target_index is not None or self.generate_pdf:
             loop = asyncio.get_running_loop()
@@ -633,20 +670,20 @@ class WebScanner:
             with LOGS_LOCK:
                 SCAN_LOGS.clear()
 
-        self.log("Initializing BlackRoute-Web Mission Protocol...", "info")
+        self.log("Initializing BlackRoute-Web scan pipeline...", "info")
         pipeline_start = time.perf_counter()
         self.temp_dir = tempfile.mkdtemp(prefix="br_web_")
         os.chmod(self.temp_dir, 0o700)
 
         try:
             # 1. SSRF & Target Validation
-            self.log(f"Validating target scope: {self.target_url}", "info")
+            self.log(f"Validating target scope: {redact_url_secrets(self.target_url)}", "info")
             try:
                 validated_url = validate_target_url(self.target_url, allow_local_staging=self.local_staging)
                 if self.local_staging:
                     self.log("[STAGE SCOPE] Local Staging Mode ACTIVE (Auditing internal target).", "warn")
             except Exception as val_err:
-                self.log(f"Target Validation Aborted: {val_err}", "error")
+                self.log(f"Target Validation Aborted: {redact_secrets(str(val_err))}", "error")
                 if self.target_index is not None and "Unable to resolve host" in str(val_err):
                     await self._finalize_and_persist_artifacts(self.target_url, [], [], 15, status="unreachable")
                 return
@@ -654,7 +691,11 @@ class WebScanner:
             req_headers = settings.get_stealth_headers(engagement_id=self.engagement_id)
             
             # Execute authentication macros if provided
-            async with httpx.AsyncClient(headers=req_headers, verify=False, follow_redirects=True, timeout=12.0) as auth_client:
+            async with create_safe_async_client(
+                headers=req_headers,
+                timeout=12.0,
+                allow_local_staging=self.local_staging,
+            ) as auth_client:
                 if await self._execute_auth_macros(auth_client):
                     self.log("Authentication macros executed successfully.", "success")
                     # Update headers with dynamic auth
@@ -672,9 +713,18 @@ class WebScanner:
             self.log("Phase 1: Assessing HTTP Headers, Cookies, and Transport Security...", "info")
             initial_resp = None
             is_auth_ctx = bool(self.auth_header or self.session_token or self.session_cookies)
-            async with httpx.AsyncClient(headers=req_headers, verify=False, follow_redirects=True, timeout=12.0) as client:
+            async with create_safe_async_client(
+                headers=req_headers,
+                timeout=12.0,
+                allow_local_staging=self.local_staging,
+            ) as client:
                 try:
-                    initial_resp = await client.get(validated_url)
+                    initial_resp = await safe_request(
+                        client,
+                        "GET",
+                        validated_url,
+                        allow_local_staging=self.local_staging,
+                    )
                     self.pages_crawled += 1
                     status = initial_resp.status_code
                     self.initial_http_status = status
@@ -707,7 +757,13 @@ class WebScanner:
                     parsed_host = urllib.parse.urlparse(validated_url).netloc
                     probe_nonce = secrets.token_hex(4)
                     external_origin = f"https://probe-{probe_nonce}.example.invalid"
-                    cors_ext_resp = await client.get(validated_url, headers={"Origin": external_origin})
+                    cors_ext_resp = await safe_request(
+                        client,
+                        "GET",
+                        validated_url,
+                        allow_local_staging=self.local_staging,
+                        headers={"Origin": external_origin},
+                    )
                     acao_ext = cors_ext_resp.headers.get("access-control-allow-origin", "")
                     acac_ext = cors_ext_resp.headers.get("access-control-allow-credentials", "")
                     cors_findings = HeaderAuditor.audit_cors(
@@ -719,7 +775,13 @@ class WebScanner:
                     )
                     if not cors_findings:
                         subdomain_origin = f"https://probe-{probe_nonce}.{parsed_host}"
-                        cors_sub_resp = await client.get(validated_url, headers={"Origin": subdomain_origin})
+                        cors_sub_resp = await safe_request(
+                            client,
+                            "GET",
+                            validated_url,
+                            allow_local_staging=self.local_staging,
+                            headers={"Origin": subdomain_origin},
+                        )
                         acao_sub = cors_sub_resp.headers.get("access-control-allow-origin", "")
                         acac_sub = cors_sub_resp.headers.get("access-control-allow-credentials", "")
                         cors_findings = HeaderAuditor.audit_cors(
@@ -732,7 +794,10 @@ class WebScanner:
                     self.findings.extend(cors_findings)
 
                 except Exception as net_err:
-                    self.log(f"Network Handshake Failed on {validated_url}: {net_err}", "error")
+                    self.log(
+                        f"Network Handshake Failed on {redact_url_secrets(validated_url)}: {redact_secrets(str(net_err))}",
+                        "error",
+                    )
                     if self.target_index is not None:
                         await self._finalize_and_persist_artifacts(validated_url, [], [], 15, status="unreachable")
                     return
@@ -780,15 +845,26 @@ class WebScanner:
             crawl_deadline = time.perf_counter() + 25.0
             script_sem = asyncio.Semaphore(5)
 
-            async with httpx.AsyncClient(headers=req_headers, verify=False, follow_redirects=True, timeout=6.0) as crawl_client:
+            async with create_safe_async_client(
+                headers=req_headers,
+                timeout=6.0,
+                allow_local_staging=self.local_staging,
+            ) as crawl_client:
                 async def _fetch_script_and_chunks(s_url: str) -> None:
                     if time.perf_counter() >= crawl_deadline or len(downloaded_scripts) >= max_crawl_scripts:
+                        return
+                    if not is_safe_subresource_url(s_url, allow_local_staging=self.local_staging):
                         return
                     async with script_sem:
                         if time.perf_counter() >= crawl_deadline or len(downloaded_scripts) >= max_crawl_scripts:
                             return
                         try:
-                            js_resp = await crawl_client.get(s_url)
+                            js_resp = await safe_request(
+                                crawl_client,
+                                "GET",
+                                s_url,
+                                allow_local_staging=self.local_staging,
+                            )
                             if js_resp.status_code == 200 and len(js_resp.content) <= settings.MAX_JS_ASSET_SIZE:
                                 if len(downloaded_scripts) >= max_crawl_scripts:
                                     return
@@ -807,10 +883,17 @@ class WebScanner:
                                     if len(downloaded_scripts) >= max_crawl_scripts or time.perf_counter() >= crawl_deadline:
                                         break
                                     chunk_url = urllib.parse.urljoin(s_url, sc)
+                                    if not is_safe_subresource_url(chunk_url, allow_local_staging=self.local_staging):
+                                        continue
                                     if chunk_url not in seen_scripts:
                                         seen_scripts.add(chunk_url)
                                         try:
-                                            c_resp = await crawl_client.get(chunk_url)
+                                            c_resp = await safe_request(
+                                                crawl_client,
+                                                "GET",
+                                                chunk_url,
+                                                allow_local_staging=self.local_staging,
+                                            )
                                             if c_resp.status_code == 200 and len(c_resp.content) <= settings.MAX_JS_ASSET_SIZE:
                                                 if len(downloaded_scripts) >= max_crawl_scripts:
                                                     break
@@ -831,9 +914,16 @@ class WebScanner:
 
                     page_content = base_content if curr_url == validated_url else None
                     if page_content is None:
+                        if not is_safe_subresource_url(curr_url, allow_local_staging=self.local_staging):
+                            continue
                         await asyncio.sleep(0.02)
                         try:
-                            resp = await crawl_client.get(curr_url)
+                            resp = await safe_request(
+                                crawl_client,
+                                "GET",
+                                curr_url,
+                                allow_local_staging=self.local_staging,
+                            )
                             if resp.status_code == 200 and "text/html" in resp.headers.get("content-type", ""):
                                 page_content = resp.text
                                 self.pages_crawled += 1
@@ -858,7 +948,7 @@ class WebScanner:
                         s_src = s.get("src", "").strip()
                         if s_src and (len(downloaded_scripts) + len(batch_script_urls)) < max_crawl_scripts:
                             s_url = urllib.parse.urljoin(curr_url, s_src)
-                            if s_url not in seen_scripts:
+                            if is_safe_subresource_url(s_url, allow_local_staging=self.local_staging) and s_url not in seen_scripts:
                                 seen_scripts.add(s_url)
                                 batch_script_urls.append(s_url)
                     if batch_script_urls and time.perf_counter() < crawl_deadline:
@@ -875,7 +965,11 @@ class WebScanner:
                                 full_link = urllib.parse.urljoin(curr_url, link)
                                 parsed_link = urllib.parse.urlparse(full_link)
                                 path_lower = parsed_link.path.lower()
-                                if is_allowed_crawler_domain(full_link) and not path_lower.endswith(junk_crawl_exts):
+                                if (
+                                    is_allowed_crawler_domain(full_link)
+                                    and is_safe_subresource_url(full_link, allow_local_staging=self.local_staging)
+                                    and not path_lower.endswith(junk_crawl_exts)
+                                ):
                                     clean_link = urllib.parse.urlunparse((parsed_link.scheme, parsed_link.netloc, parsed_link.path, '', '', ''))
                                     if clean_link not in visited_pages and len(visited_pages) < max_crawl_pages:
                                         visited_pages.add(clean_link)
@@ -954,18 +1048,24 @@ class WebScanner:
                     self.log(f"Discovered {len(graphql_endpoints)} GraphQL endpoints during spidering, will check for introspection.", "info")
                 
                 # Create a client with session refresh capability
-                async with httpx.AsyncClient(headers=req_headers, verify=False, follow_redirects=True, timeout=12.0) as api_client:
+                async with create_safe_async_client(
+                    headers=req_headers,
+                    timeout=12.0,
+                    allow_local_staging=self.local_staging,
+                ) as api_client:
                     api_findings = await ApiRouteAuditor.audit_api_surface(
-                        validated_url, 
+                        validated_url,
                         req_headers,
-                        discovered_endpoints=discovered_endpoints
+                        discovered_endpoints=discovered_endpoints,
+                        allow_local_staging=self.local_staging,
                     )
                     
                     # Verify discovered high-value routes
                     high_value_findings = await ApiRouteAuditor.verify_discovered_routes(
                         discovered_endpoints,
                         validated_url,
-                        req_headers
+                        req_headers,
+                        allow_local_staging=self.local_staging,
                     )
                     api_findings.extend(high_value_findings)
                     
@@ -975,14 +1075,16 @@ class WebScanner:
                             # Retry API probing with refreshed session
                             req_headers = self._apply_auth_to_request(req_headers)
                             api_findings = await ApiRouteAuditor.audit_api_surface(
-                                validated_url, 
+                                validated_url,
                                 req_headers,
-                                discovered_endpoints=discovered_endpoints
+                                discovered_endpoints=discovered_endpoints,
+                                allow_local_staging=self.local_staging,
                             )
                             high_value_findings = await ApiRouteAuditor.verify_discovered_routes(
                                 discovered_endpoints,
                                 validated_url,
-                                req_headers
+                                req_headers,
+                                allow_local_staging=self.local_staging,
                             )
                             api_findings.extend(high_value_findings)
                     
@@ -1061,7 +1163,7 @@ class WebScanner:
             self._render_results_ui(self.report_file, surface_data.get("risk_score", 20), techs, scan_id=scan_id)
 
         except Exception as exc:
-            self.log(f"Critical Pipeline Failure: {exc}", "error")
+            self.log(f"Critical Pipeline Failure: {redact_secrets(str(exc))}", "error")
         finally:
             if self.temp_dir and os.path.exists(self.temp_dir):
                 self.log("Zero-Footprint Protocol: Cleaning temporary harvest directory...", "info")
@@ -1069,7 +1171,7 @@ class WebScanner:
             self.log("Audit Pipeline Sequence Finished.", "success")
 
     def _render_results_ui(self, report_file: str, risk_score: int, techs: List[Dict[str, str]], scan_id: Optional[int] = None) -> None:
-        """Construct interactive results grid with reproducible cURL PoC buttons for HTMX UI swap."""
+        """Broadcast structured JSON scan results event over SSE (no raw HTML/script injection)."""
         actionable_findings = [f for f in self.findings if not is_vendor_observation(f)]
         vendor_findings = [f for f in self.findings if is_vendor_observation(f)]
 
@@ -1077,350 +1179,105 @@ class WebScanner:
         high_count = sum(1 for f in actionable_findings if f.get("severity") == "HIGH")
         med_count = sum(1 for f in actionable_findings if f.get("severity") == "MEDIUM")
         low_count = sum(1 for f in actionable_findings if f.get("severity") == "LOW")
-        vendor_count = len(vendor_findings)
 
-        safe_report = html.escape(os.path.basename(str(report_file))) if report_file else ""
-        if safe_report:
-            report_btn_html = f'<a href="/static/{safe_report}" target="_blank" class="btn btn-download">[ ACCESS VIDS AUDIT REPORT ]</a>'
-        else:
-            report_btn_html = '<a href="/api/export/report-latest" target="_blank" class="btn btn-download">[ GENERATE VIDS AUDIT REPORT ]</a>'
-
-        tech_badges = "".join([
-            f'<span style="background: rgba(95,168,160,0.15); border: 1px solid var(--accent-color); padding: 2px 6px; font-size: 0.75em; border-radius: 3px; margin-right: 4px;">{html.escape(t.get("name", ""))}</span>'
-            for t in techs[:5]
-        ])
-
-        rows_html = ""
-        for idx, f in enumerate(actionable_findings):
-            sev = html.escape(str(f.get("severity", "INFO")))
-            title = html.escape(str(f.get("title", "")))
-            cat = html.escape(str(f.get("category", "")))
-            endpoint = html.escape(str(f.get("endpoint", "")))
-            conf = html.escape(str(f.get("confidence", 1.0)))
-            curl_cmd = f.get("curl_command", "")
-            safe_curl = html.escape(curl_cmd).replace('"', '&quot;')
-            html_poc = f.get("html_poc", "")
-
-            if len(endpoint) > 36:
-                endpoint_display = endpoint[:33] + "..."
-            else:
-                endpoint_display = endpoint
-
-            sev_class = f"sev-{sev.lower()}"
-
-            # Generate additional buttons for HTML PoC
-            poc_buttons = ""
-            html_poc_content = f.get("html_poc_content", "")
-            safe_html_poc_file = html.escape(os.path.basename(str(html_poc)), quote=True) if html_poc else ""
-            if html_poc_content:
-                safe_poc = html.escape(html_poc_content).replace('"', '&quot;')
-                poc_buttons = f'<button onclick="copyHtmlPoC(this)" data-poc="{safe_poc}" class="btn" style="padding: 2px 8px; font-size: 0.72em; border-color: var(--border-secondary);">[COPY HTML PoC]</button>'
-                if safe_html_poc_file:
-                    poc_buttons += f' <button onclick="downloadHtmlPoC(\'{safe_html_poc_file}\')" class="btn" style="padding: 2px 8px; font-size: 0.72em; border-color: var(--border-secondary);">[HTML PoC File]</button>'
-            elif safe_html_poc_file:
-                poc_buttons = f'<button onclick="downloadHtmlPoC(\'{safe_html_poc_file}\')" class="btn" style="padding: 2px 8px; font-size: 0.72em; border-color: var(--border-secondary);">[HTML PoC File]</button>'
-
-            rows_html += f"""
-            <tr>
-                <td class="col-sev {sev_class}">[{sev}]</td>
-                <td class="col-cat">[{cat}]</td>
-                <td class="col-title">
-                    <div>{title}</div>
-                    <div style="margin-top: 5px; display: flex; gap: 6px; align-items: center;">
-                        <button onclick="copyCurlPoC(this)" data-curl="{safe_curl}" class="btn" style="padding: 2px 8px; font-size: 0.72em; border-color: var(--border-secondary);">[COPY cURL PoC]</button>
-                        {poc_buttons}
-                        <details style="font-size: 0.75em; color: var(--text-secondary); margin: 0;">
-                            <summary style="cursor: pointer;">Command</summary>
-                            <div style="background: var(--bg-color); border: 1px solid var(--border-secondary); padding: 4px; margin-top: 4px; font-family: var(--font-mono); font-size: 0.85em; word-break: break-all;">{html.escape(curl_cmd)}</div>
-                        </details>
-                    </div>
-                </td>
-                <td class="col-path">{endpoint_display}</td>
-                <td class="col-conf">{conf}</td>
-            </tr>
-            """
-
-        if not rows_html:
-            rows_html = "<tr><td colspan='5' style='text-align: center; padding: 20px;'>No actionable vulnerabilities detected. Review VIDS Report.</td></tr>"
-
-        # Construct Section B: Third-Party & Vendor Observations compact drawer/table
-        vendor_section_html = ""
-        if vendor_findings:
-            v_rows = ""
-            for vf in vendor_findings:
-                v_name = html.escape(extract_vendor_name(vf))
-                v_title = html.escape(vf.get("title", "Vendor Notice").replace("[Third-Party] ", ""))
-                v_asset = html.escape(extract_target_asset(vf, self.target_url))
-                assessment = "Expected vendor telemetry behavior"
-                if "httponly" in v_title.lower():
-                    assessment = "Client-side JS readable by design"
-                elif "secure" in v_title.lower():
-                    assessment = "Third-party edge cookie configuration"
-                elif "samesite" in v_title.lower():
-                    assessment = "Cross-domain vendor tag requirement"
-                elif "postmessage" in v_title.lower():
-                    assessment = "Third-party SDK iframe communication"
-
-                v_rows += f"""
-                <tr style="border-bottom: 1px solid rgba(255,255,255,0.05);">
-                    <td style="padding: 5px 8px; color: var(--accent-color); font-weight: 600;">{v_name}</td>
-                    <td style="padding: 5px 8px;">{v_title}</td>
-                    <td style="padding: 5px 8px; font-family: var(--font-mono); font-size: 0.85em; color: var(--text-secondary);">{v_asset}</td>
-                    <td style="padding: 5px 8px; color: var(--text-secondary); font-size: 0.85em;">{assessment}</td>
-                </tr>
-                """
-
-            vendor_section_html = f"""
-            <details style="margin-top: 15px; border: 1px solid var(--border-secondary); padding: 8px 12px; border-radius: 4px; background: rgba(255,255,255,0.02);">
-                <summary style="cursor: pointer; font-size: 0.82em; color: var(--sub-accent); font-weight: 600; display: flex; justify-content: space-between; align-items: center;">
-                    <span>>> SECTION B: THIRD-PARTY &amp; VENDOR OBSERVATIONS ({vendor_count} NOTICES)</span>
-                    <span style="font-weight: normal; color: var(--text-secondary); font-size: 0.85em;">[Click to toggle compact audit table]</span>
-                </summary>
-                <div style="font-size: 0.76em; color: var(--text-secondary); margin: 6px 0 8px 0;">
-                    These observations represent expected vendor SDK behaviors (Akamai Bot Manager, Adobe Experience Cloud, Tealium iQ) and do not represent first-party application vulnerabilities.
-                </div>
-                <table style="width: 100%; border-collapse: collapse; font-size: 0.8em; margin-top: 4px;">
-                    <thead>
-                        <tr style="border-bottom: 1px solid var(--border-secondary); text-align: left; color: var(--text-secondary); font-size: 0.85em;">
-                            <th style="padding: 4px 8px; width: 22%;">VENDOR</th>
-                            <th style="padding: 4px 8px; width: 30%;">OBSERVATION</th>
-                            <th style="padding: 4px 8px; width: 20%;">TARGET / ASSET</th>
-                            <th style="padding: 4px 8px; width: 28%;">OPERATIONAL ASSESSMENT</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {v_rows}
-                    </tbody>
-                </table>
-            </details>
-            """
-
+        safe_report = os.path.basename(str(report_file)) if report_file else ""
+        report_url = f"/api/reports/{safe_report}" if safe_report else "/api/export/report-latest"
         md_export_url = f"/api/scans/{scan_id}/export/markdown" if scan_id else "/api/export/markdown"
 
-        results_html = f"""
-        <div id="temp-results-container" style="display: none;">
-            <div class="panel" style="display: flex; flex-direction: column; height: 100%;">
-                <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border-secondary); padding-bottom: 10px; margin-bottom: 15px;">
-                    <div>
-                        <span style="color: var(--sub-accent); font-weight: 700; font-size: 0.9em; text-transform: uppercase;">>> MISSION AUDIT INTERCEPTS</span>
-                        <div style="margin-top: 4px;">{tech_badges}</div>
-                    </div>
-                    <div style="text-align: right;">
-                        <span style="font-size: 0.8em; color: var(--text-secondary);">SURFACE RISK:</span>
-                        <span style="font-size: 1.1em; font-weight: bold; color: {'var(--error-color)' if risk_score > 50 else 'var(--accent-color)'};"> {risk_score}/100</span>
-                    </div>
-                </div>
+        serialized_actionable = []
+        for f in actionable_findings:
+            serialized_actionable.append({
+                "severity": str(f.get("severity", "INFO")),
+                "category": str(f.get("category", "")),
+                "title": redact_secrets(str(f.get("title", ""))),
+                "endpoint": redact_url_secrets(str(f.get("endpoint", ""))),
+                "confidence": f.get("confidence", 1.0),
+                "curl_command": redact_secrets(str(f.get("curl_command", ""))),
+                "html_poc": os.path.basename(str(f.get("html_poc", ""))) if f.get("html_poc") else "",
+                "html_poc_content": redact_secrets(str(f.get("html_poc_content", ""))),
+            })
 
-                <div style="display: flex; gap: 10px; margin-bottom: 12px; font-size: 0.8em; font-weight: 600;">
-                    <span style="color: var(--error-color);">CRIT: {crit_count}</span>
-                    <span style="color: #e65000;">HIGH: {high_count}</span>
-                    <span style="color: var(--warning-color);">MED: {med_count}</span>
-                    <span style="color: var(--accent-color);">LOW: {low_count}</span>
-                    <span style="color: var(--text-secondary); margin-left: 6px; border-left: 1px solid var(--border-secondary); padding-left: 8px;">VENDOR NOTICES: {vendor_count}</span>
-                </div>
+        serialized_vendor = []
+        for vf in vendor_findings:
+            v_title = str(vf.get("title", "Vendor Notice")).replace("[Third-Party] ", "")
+            assessment = "Expected vendor telemetry behavior"
+            if "httponly" in v_title.lower():
+                assessment = "Client-side JS readable by design"
+            elif "secure" in v_title.lower():
+                assessment = "Third-party edge cookie configuration"
+            elif "samesite" in v_title.lower():
+                assessment = "Cross-domain vendor tag requirement"
+            elif "postmessage" in v_title.lower():
+                assessment = "Third-party SDK iframe communication"
+            serialized_vendor.append({
+                "vendor": extract_vendor_name(vf),
+                "title": redact_secrets(v_title),
+                "asset": redact_url_secrets(extract_target_asset(vf, self.target_url)),
+                "assessment": assessment,
+            })
 
-                <div style="font-size: 0.82em; font-weight: 600; color: var(--sub-accent); margin-bottom: 6px; text-transform: uppercase;">
-                    >> SECTION A: ACTIONABLE INFRASTRUCTURE VULNERABILITIES ({len(actionable_findings)})
-                </div>
+        results_payload = json.dumps({
+            "type": "scan_results",
+            "scan_id": scan_id,
+            "target_url": redact_url_secrets(self.target_url),
+            "risk_score": int(risk_score),
+            "report_file": safe_report,
+            "report_url": report_url,
+            "markdown_url": md_export_url,
+            "counts": {
+                "critical": crit_count,
+                "high": high_count,
+                "medium": med_count,
+                "low": low_count,
+                "vendor": len(vendor_findings),
+            },
+            "technologies": [
+                {"category": str(t.get("category", "")), "name": str(t.get("name", ""))}
+                for t in techs[:5]
+            ],
+            "actionable_findings": serialized_actionable,
+            "vendor_findings": serialized_vendor,
+        })
 
-                <div class="results-grid" style="flex: 1; overflow-y: auto; margin-top: 0; padding-top: 0;">
-                    <table>
-                        <thead>
-                            <tr>
-                                <th style="width: 11%">SEV</th>
-                                <th style="width: 14%">CAT</th>
-                                <th>FINDING &amp; cURL PoC</th>
-                                <th style="width: 25%">TARGET ENDPOINT</th>
-                                <th style="width: 9%">CONF</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {rows_html}
-                        </tbody>
-                    </table>
-
-                    {vendor_section_html}
-                </div>
-
-                <div class="report-generation" style="margin-top: auto; padding-top: 15px; border-top: 1px solid var(--border-secondary); text-align: center;">
-                    <div style="display: flex; gap: 10px; flex-wrap: wrap; justify-content: center;">
-                        {report_btn_html}
-                        <a href="/api/export/stix" class="btn" target="_blank">Export STIX 2.1</a>
-                        <a href="/api/export/taxii" class="btn" target="_blank">Export TAXII</a>
-                        <a href="/api/export/sarif" class="btn" target="_blank">Export SARIF</a>
-                        <a href="{md_export_url}" class="btn" target="_blank">Export Triage MD</a>
-                        <a href="/api/export/batch-zip" class="btn btn-batch-export" target="_blank">[ DOWNLOAD BATCH ZIP ARCHIVE ]</a>
-                    </div>
-                </div>
-            </div>
-        </div>
-        <script>
-            function copyCurlPoC(btn) {{
-                const cmd = btn.getAttribute('data-curl');
-                if (navigator.clipboard && cmd) {{
-                    navigator.clipboard.writeText(cmd).then(() => {{
-                        const original = btn.innerText;
-                        btn.innerText = '[COPIED TO CLIPBOARD!]';
-                        btn.style.color = 'var(--success-color)';
-                        setTimeout(() => {{
-                            btn.innerText = original;
-                            btn.style.color = '';
-                        }}, 1600);
-                    }});
-                }}
-            }}
-            
-            function copyHtmlPoC(btn) {{
-                const poc = btn.getAttribute('data-poc');
-                if (navigator.clipboard && poc) {{
-                    navigator.clipboard.writeText(poc).then(() => {{
-                        const original = btn.innerText;
-                        btn.innerText = '[COPIED HTML PoC!]';
-                        btn.style.color = 'var(--success-color)';
-                        setTimeout(() => {{
-                            btn.innerText = original;
-                            btn.style.color = '';
-                        }}, 1600);
-                    }});
-                }}
-            }}
-            
-            function downloadHtmlPoC(filename) {{
-                // Trigger download via API endpoint
-                fetch('/api/poc/' + filename)
-                    .then(response => {{
-                        if (!response.ok) {{
-                            throw new Error('Download failed');
-                        }}
-                        return response.blob();
-                    }})
-                    .then(blob => {{
-                        const url = window.URL.createObjectURL(blob);
-                        const a = document.createElement('a');
-                        a.href = url;
-                        a.download = filename;
-                        document.body.appendChild(a);
-                        a.click();
-                        window.URL.revokeObjectURL(url);
-                        document.body.removeChild(a);
-                    }})
-                    .catch(error => {{
-                        console.error('Download failed:', error);
-                        alert('Failed to download PoC file: ' + error.message);
-                    }});
-            }}
-
-            setTimeout(() => {{
-                const src = document.getElementById('temp-results-container');
-                const dest = document.getElementById('results-area');
-                if (src && dest) {{
-                    dest.innerHTML = src.innerHTML;
-                }}
-            }}, 80);
-        </script>
-        """
-
-        self.log("Mission audit completed. Intercept results rendered.", "success")
+        self.log("Scan completed. Findings ready.", "success")
         with LOGS_LOCK:
-            SCAN_LOGS.append(results_html)
-        broadcast_log(results_html)
+            SCAN_LOGS.append(results_payload)
+        broadcast_log(results_payload)
 
 
 def _render_batch_results_ui(batch_results: List[Dict[str, Any]]) -> None:
-    """Render consolidated multi-target batch summary and ZIP export controls into #results-area."""
+    """Broadcast structured JSON batch summary event over SSE."""
     total_targets = len(batch_results)
     total_findings = sum(r.get("findings_count", 0) for r in batch_results)
     avg_risk = int(sum(r.get("risk_score", 15) for r in batch_results) / total_targets) if total_targets else 15
 
-    rows_html = ""
+    targets_out = []
     for r in batch_results:
-        folder = html.escape(str(r.get("target_folder", "")))
-        t_url = html.escape(str(r.get("target_url", "")))
-        md_file = html.escape(str(r.get("markdown_file", "")))
-        pdf_file = html.escape(str(r.get("pdf_file", "")))
-        f_count = int(r.get("findings_count", 0))
-        r_score = int(r.get("risk_score", 15))
+        pdf_file = os.path.basename(str(r.get("pdf_file", ""))) if r.get("pdf_file") else ""
+        md_file = os.path.basename(str(r.get("markdown_file", ""))) if r.get("markdown_file") else ""
         scan_id = r.get("scan_id")
-        md_link = f"/api/scans/{scan_id}/export/markdown" if scan_id else "/api/export/markdown"
-        pdf_link = f"/static/{pdf_file}" if pdf_file else "/api/export/report-latest"
+        targets_out.append({
+            "target_folder": str(r.get("target_folder", "")),
+            "target_url": redact_url_secrets(str(r.get("target_url", ""))),
+            "scan_id": scan_id,
+            "markdown_file": md_file,
+            "markdown_url": f"/api/scans/{scan_id}/export/markdown" if scan_id else "/api/export/markdown",
+            "pdf_file": pdf_file,
+            "pdf_url": f"/api/reports/{pdf_file}" if pdf_file else "/api/export/report-latest",
+            "findings_count": int(r.get("findings_count", 0)),
+            "risk_score": int(r.get("risk_score", 15)),
+        })
 
-        rows_html += f"""
-        <tr>
-            <td class="col-sev" style="color: var(--accent-color);">Output/{folder}/</td>
-            <td class="col-path">{t_url}</td>
-            <td class="col-title">
-                <div><a href="{md_link}" target="_blank">{md_file}</a></div>
-                <div><a href="{pdf_link}" target="_blank">{pdf_file}</a></div>
-            </td>
-            <td class="col-conf">{f_count}</td>
-            <td class="col-conf" style="color: {'var(--error-color)' if r_score > 50 else 'var(--accent-color)'}; font-weight: bold;">{r_score}/100</td>
-        </tr>
-        """
-
-    if not rows_html:
-        rows_html = "<tr><td colspan='5' style='text-align: center; padding: 20px;'>No batch targets processed.</td></tr>"
-
-    batch_html = f"""
-    <div id="temp-batch-results-container" style="display: none;">
-        <div class="panel" style="display: flex; flex-direction: column; height: 100%;">
-            <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border-secondary); padding-bottom: 10px; margin-bottom: 15px;">
-                <div>
-                    <span style="color: var(--sub-accent); font-weight: 700; font-size: 0.9em; text-transform: uppercase;">>> MULTI-TARGET BATCH AUDIT SUMMARY ({total_targets} TARGETS)</span>
-                </div>
-                <div style="text-align: right;">
-                    <span style="font-size: 0.8em; color: var(--text-secondary);">MEAN RISK:</span>
-                    <span style="font-size: 1.1em; font-weight: bold; color: {'var(--error-color)' if avg_risk > 50 else 'var(--accent-color)'};"> {avg_risk}/100</span>
-                </div>
-            </div>
-
-            <div style="display: flex; gap: 15px; margin-bottom: 12px; font-size: 0.8em; font-weight: 600;">
-                <span style="color: var(--accent-color);">TARGETS AUDITED: {total_targets}</span>
-                <span style="color: var(--warning-color);">TOTAL FINDINGS: {total_findings}</span>
-                <span style="color: var(--success-color);">ISOLATED ARTIFACT FOLDERS: Output/Targ001 .. Output/Targ{total_targets:03d}</span>
-            </div>
-
-            <div class="results-grid" style="flex: 1; overflow-y: auto; margin-top: 0; padding-top: 0;">
-                <table>
-                    <thead>
-                        <tr>
-                            <th style="width: 16%">DIRECTORY</th>
-                            <th style="width: 28%">TARGET DOMAIN</th>
-                            <th>GENERATED ARTIFACTS (.MD &amp; .PDF)</th>
-                            <th style="width: 10%">FINDINGS</th>
-                            <th style="width: 10%">RISK</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {rows_html}
-                    </tbody>
-                </table>
-            </div>
-
-            <div class="report-generation" style="margin-top: auto; padding-top: 15px; border-top: 1px solid var(--border-secondary); text-align: center;">
-                <div style="display: flex; gap: 10px; flex-wrap: wrap; justify-content: center;">
-                    <a href="/api/export/batch-zip" class="btn btn-download btn-batch-export" target="_blank">[ DOWNLOAD BATCH ZIP ARCHIVE ]</a>
-                    <a href="/api/export/report-latest" class="btn" target="_blank">[ ACCESS LATEST VIDS PDF ]</a>
-                    <a href="/api/export/stix" class="btn" target="_blank">Export STIX 2.1</a>
-                    <a href="/api/export/taxii" class="btn" target="_blank">Export TAXII</a>
-                    <a href="/api/export/sarif" class="btn" target="_blank">Export SARIF</a>
-                    <a href="/api/export/markdown" class="btn" target="_blank">Export Triage MD</a>
-                </div>
-            </div>
-        </div>
-    </div>
-    <script>
-        setTimeout(() => {{
-            const src = document.getElementById('temp-batch-results-container');
-            const dest = document.getElementById('results-area');
-            if (src && dest) {{
-                dest.innerHTML = src.innerHTML;
-            }}
-        }}, 100);
-    </script>
-    """
+    batch_payload = json.dumps({
+        "type": "batch_results",
+        "total_targets": total_targets,
+        "total_findings": total_findings,
+        "avg_risk": avg_risk,
+        "targets": targets_out,
+    })
     with LOGS_LOCK:
-        SCAN_LOGS.append(batch_html)
-    broadcast_log(batch_html)
+        SCAN_LOGS.append(batch_payload)
+    broadcast_log(batch_payload)
 
 
 async def run_batch_scan_pipeline(
@@ -1451,10 +1308,11 @@ async def run_batch_scan_pipeline(
                 shutil.rmtree(existing, ignore_errors=True)
 
     total = len(targets)
-    start_entry = (
-        f'<div class="log-entry info">[BATCH ORCHESTRATOR] Initiating Sequential Multi-Target Recon '
-        f'across {total} targets -> Output/Targ001..Targ{total:03d}</div>'
-    )
+    start_entry = json.dumps({
+        "type": "log",
+        "level": "info",
+        "message": f"[BATCH ORCHESTRATOR] Initiating Sequential Multi-Target Recon across {total} targets -> Output/Targ001..Targ{total:03d}",
+    })
     with LOGS_LOCK:
         SCAN_LOGS.append(start_entry)
     broadcast_log(start_entry)
@@ -1463,10 +1321,11 @@ async def run_batch_scan_pipeline(
 
     for idx, target_url in enumerate(targets, start=1):
         targ_folder = f"Targ{idx:03d}"
-        step_entry = (
-            f'<div class="log-entry info">[BATCH TARGET {idx}/{total}] '
-            f'Engaging {html.escape(target_url)} (Isolated Output: Output/{targ_folder}/)</div>'
-        )
+        step_entry = json.dumps({
+            "type": "log",
+            "level": "info",
+            "message": f"[BATCH TARGET {idx}/{total}] Engaging {redact_url_secrets(target_url)} (Isolated Output: Output/{targ_folder}/)",
+        })
         with LOGS_LOCK:
             SCAN_LOGS.append(step_entry)
         broadcast_log(step_entry)
@@ -1497,10 +1356,11 @@ async def run_batch_scan_pipeline(
             "risk_score": scanner.risk_score
         })
 
-    done_entry = (
-        f'<div class="log-entry success">[BATCH COMPLETE] All {total} targets processed. '
-        f'Isolated artifacts compiled under Output/Targ001..Targ{total:03d}. Ready for ZIP Archive Export.</div>'
-    )
+    done_entry = json.dumps({
+        "type": "log",
+        "level": "success",
+        "message": f"[BATCH COMPLETE] All {total} targets processed. Isolated artifacts compiled under Output/Targ001..Targ{total:03d}. Ready for ZIP Archive Export.",
+    })
     with LOGS_LOCK:
         SCAN_LOGS.append(done_entry)
     broadcast_log(done_entry)

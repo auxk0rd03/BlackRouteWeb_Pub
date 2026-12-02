@@ -1,0 +1,28 @@
+{
+  "generated_at_utc": "2026-12-02T12:31:40Z",
+  "sbom_files": {
+    "SBOM.cyclonedx.json": "bb685eb88ac8ce6f42f1bf003899391bc8c84830e5f4157e60d2adb9734ee3c4",
+    "SBOM.md": "ca7a1e68e30db50fcf934e02ec16141c9bdd8111c5d679c1bf9fd6df12376d17",
+    "SBOM.spdx.json": "8015dbbb5ecc780eea6123efc1f723b5e737a6dacca097fec4f053dac80eed2e"
+  },
+  "serial_uuid": "146778b0-bd35-5416-905e-6efca2d01c3f",
+  "signature": {
+    "algorithm": "ECDSA-P256-SHA256",
+    "curve": "NIST P-256 (secp256r1)",
+    "key_id": "BR-ECDSA-P256-D496ED48946E15D2",
+    "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEGjyF3H5q5DRGEkL5lyI/EkCgfbxt\nbTSUbYu0Z/9zf4I67fZby/0Z+ra7bLr9QqVDtuo8qeYTIuBcWjko9NKJJQ==\n-----END PUBLIC KEY-----\n",
+    "public_key_sha256": "d496ed48946e15d29cb9fb36b9f57272ac05d8d9cf5d5f0b5429738a1a148608",
+    "signature_hex": "3045022100d45329e63f51e31b25a3be281ff74b8d07f7786b6d7d7d50482eb2ee9995d00702203d11feba3085cb18b94dd78a15a081710336d5232e3a0cb11b1d23451ac85c24"
+  },
+  "tracked_artifacts": {
+    "bin/surface_graph": "216505272c4408f1ffd226ca175b8356ba52cd0fe836426a3cf4114d4cab8102",
+    "bin/web_spider": "790e47e63b0ce69198a7ff1c5a7d290bc5e681ba5fe09423349ce0504fb8cde1",
+    "blackroute_web.py": "8f6018cc6ab15f099322070d2bcf58484a8990dc1b222f7824b987e75d66a092",
+    "engines/surface_graph/go.mod": "1bd9a78a2675815e5596dd1a0acfdd47516f6ddfa6f89ddf8cd53a115ef474af",
+    "engines/surface_graph/main.go": "e0df7324862aa229ea89c421dd0bc31b226849d7f2592fb2c8d879b5d336548d",
+    "engines/web_spider/Cargo.lock": "8fd10cb1a92cc7abd7a92a04b6be894fd6949caf390ab5b221860984dfc93b1b",
+    "engines/web_spider/Cargo.toml": "abd98ba4008ca35e05838d8c67908a95a7c9ea3eb809f332c09e1cc53c8aa270",
+    "requirements.lock": "ac6ba387ffc387dc34d974c5cdccd95a2d2f65d0d733e4b9fcaf6147d5652fb8",
+    "requirements.txt": "6bc968b990414cb38b01fd8f772389d33d9c8d1d84c5e396048ef8f1f64c718c"
+  }
+}

@@ -24,8 +24,6 @@ def _get_sandbox_env() -> Dict[str, str]:
         "TMPDIR": tmp_dir,
         "LANG": "C.UTF-8",
         "LC_ALL": "C.UTF-8",
-        "GOFIPS": "1",
-        "GODEBUG": "fips140=on",
     }
     if os.name == "nt":
         for win_var in ("SYSTEMROOT", "COMSPEC", "LOCALAPPDATA", "USERPROFILE", "TEMP", "TMP", "WINDIR", "PATH"):
@@ -33,6 +31,24 @@ def _get_sandbox_env() -> Dict[str, str]:
             if val:
                 env[win_var] = val
     return env
+
+
+def inspect_engine_fips_status() -> Dict[str, Any]:
+    """Report unvalidated engine cryptographic status honestly without asserting FIPS validation."""
+    return {
+        "fips_validated": False,
+        "status": "NOT_VALIDATED",
+        "web_spider": {
+            "available": engine_available("web_spider"),
+            "fips_validated": False,
+            "note": "Standard Rust build; no CMVP FIPS 140-3 module validation.",
+        },
+        "surface_graph": {
+            "available": engine_available("surface_graph"),
+            "fips_validated": False,
+            "note": "Standard Go CLI build; no CMVP FIPS 140-3 certificate asserted.",
+        },
+    }
 
 
 def _validate_path(path: str) -> str:

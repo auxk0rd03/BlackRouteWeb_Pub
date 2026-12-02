@@ -13,12 +13,20 @@ import zstandard as zstd
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Literal, Optional
-from fastapi import APIRouter, Query, UploadFile, File, HTTPException, Response
-from fastapi.responses import StreamingResponse, FileResponse, HTMLResponse
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 
+from app.core.audit_log import record_audit_event
+from app.core.auth import AuthPrincipal, get_client_ip, require_permission, verify_csrf
 from app.core.config import settings
 from app.core.database import init_lakehouse_schema
-from services.feature_extractor import apply_lakehouse_pragmas
+from app.core.security import (
+    harden_sqlite_file_permissions,
+    redact_secrets,
+    redact_url_secrets,
+    sign_payload_ecdsa_p256,
+)
+from services.feature_extractor import apply_lakehouse_pragmas, decrypt_cold_evidence_row
 
 router = APIRouter(prefix="/api/v1/archive", tags=["Archive & MassExport"])
 DB_PATH = "data/blackroute_archive.db"
@@ -42,12 +50,12 @@ ML_FEATURE_COLUMNS = [
 
 
 def resolve_archive_db_path() -> Path:
-    """Resolve active archive SQLite path, honoring BLACKROUTE_ARCHIVE_DB_PATH or DB_PATH."""
+    """Resolve active archive SQLite path, honoring BLACKROUTE_ARCHIVE_DB_PATH or Settings.ARCHIVE_DB_PATH."""
     env_override = os.environ.get("BLACKROUTE_ARCHIVE_DB_PATH")
     if env_override:
         p = Path(env_override)
     else:
-        p = Path(DB_PATH)
+        p = Path(settings.ARCHIVE_DB_PATH)
         if not p.is_absolute():
             p = Path(settings.EXEC_DIR) / p
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -217,14 +225,17 @@ def _build_stix21_bundle(conn: sqlite3.Connection, where_sql: str, params: list[
         WHERE ({where_sql}) AND COALESCE(h.ground_truth_label, 1) = 1
         ORDER BY h.severity_scanner DESC
         LIMIT 5000
-        """,
+        """,  # nosec B608
         params,
     )
     now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     objects: list[Dict[str, Any]] = []
     for row in cur.fetchall():
-        r = dict(row)
+        r = decrypt_cold_evidence_row(dict(row))
         fid = r["finding_id"]
+        safe_endpoint = redact_url_secrets(str(r["target_endpoint_raw"]))
+        safe_curl = redact_secrets(str(r["stealth_curl_command"]))
+        safe_reasoning = redact_secrets(str(r.get("teacher_reasoning") or f"Confirmed vulnerability ({r['rule_id']}) on parameter {r.get('vulnerable_parameter')}."))
         det_uuid = hashlib.sha256(f"stix-vuln-{fid}".encode("utf-8")).hexdigest()[:32]
         vuln_id = f"vulnerability--{det_uuid[:8]}-{det_uuid[8:12]}-4{det_uuid[13:16]}-8{det_uuid[17:20]}-{det_uuid[20:32]}"
         obs_id = f"observed-data--{det_uuid[:8]}-{det_uuid[8:12]}-4{det_uuid[13:16]}-9{det_uuid[17:20]}-{det_uuid[20:32]}"
@@ -235,8 +246,8 @@ def _build_stix21_bundle(conn: sqlite3.Connection, where_sql: str, params: list[
                 "id": vuln_id,
                 "created": now_iso,
                 "modified": now_iso,
-                "name": f"[{r['rule_id']}] CWE-{r['cwe_id']} on {r['target_endpoint_raw']}",
-                "description": r.get("teacher_reasoning") or f"Confirmed vulnerability ({r['rule_id']}) on parameter {r.get('vulnerable_parameter')}.",
+                "name": f"[{r['rule_id']}] CWE-{r['cwe_id']} on {safe_endpoint}",
+                "description": safe_reasoning,
                 "external_references": [
                     {"source_name": "cwe", "external_id": f"CWE-{r['cwe_id']}"},
                     {"source_name": "blackroute-finding-id", "external_id": fid},
@@ -256,10 +267,10 @@ def _build_stix21_bundle(conn: sqlite3.Connection, where_sql: str, params: list[
                 "object_refs": [vuln_id],
                 "extensions": {
                     "x-blackroute-evidence": {
-                        "target_endpoint": r["target_endpoint_raw"],
+                        "target_endpoint": safe_endpoint,
                         "vulnerable_parameter": r["vulnerable_parameter"],
                         "http_status_code": r["http_status_code"],
-                        "stealth_curl_command": r["stealth_curl_command"],
+                        "stealth_curl_command": safe_curl,
                     }
                 },
             }
@@ -284,15 +295,19 @@ def _build_sarif_document(conn: sqlite3.Connection, where_sql: str, params: list
         WHERE {where_sql}
         ORDER BY h.severity_scanner DESC
         LIMIT 5000
-        """,
+        """,  # nosec B608
         params,
     )
     level_map = {5: "error", 4: "error", 3: "warning", 2: "note", 1: "note"}
     results = []
     rules_seen: Dict[str, Dict[str, Any]] = {}
     for row in cur.fetchall():
-        r = dict(row)
+        r = decrypt_cold_evidence_row(dict(row))
         rule_id = r["rule_id"]
+        safe_endpoint = redact_url_secrets(str(r["target_endpoint_raw"]))
+        safe_payload = redact_secrets(str(r.get("injected_payload_raw") or ""))
+        safe_curl = redact_secrets(str(r.get("stealth_curl_command") or ""))
+        safe_reasoning = redact_secrets(str(r.get("teacher_reasoning") or ""))
         if rule_id not in rules_seen:
             rules_seen[rule_id] = {
                 "id": rule_id,
@@ -304,13 +319,13 @@ def _build_sarif_document(conn: sqlite3.Connection, where_sql: str, params: list
                 "ruleId": rule_id,
                 "level": level_map.get(int(r["severity_scanner"]), "warning"),
                 "message": {
-                    "text": r.get("teacher_reasoning")
-                    or f"[{rule_id}] Finding on {r['target_endpoint_raw']} (param: {r['vulnerable_parameter']})"
+                    "text": safe_reasoning
+                    or f"[{rule_id}] Finding on {safe_endpoint} (param: {r['vulnerable_parameter']})"
                 },
                 "locations": [
                     {
                         "physicalLocation": {
-                            "artifactLocation": {"uri": r["target_endpoint_raw"]}
+                            "artifactLocation": {"uri": safe_endpoint}
                         }
                     }
                 ],
@@ -319,8 +334,8 @@ def _build_sarif_document(conn: sqlite3.Connection, where_sql: str, params: list
                     "scan_id": r["scan_id"],
                     "cwe_id": r["cwe_id"],
                     "vulnerable_parameter": r["vulnerable_parameter"],
-                    "injected_payload_raw": r["injected_payload_raw"],
-                    "stealth_curl_command": r["stealth_curl_command"],
+                    "injected_payload_raw": safe_payload,
+                    "stealth_curl_command": safe_curl,
                     "ground_truth_label": r["ground_truth_label"],
                     "teacher_confidence": r["teacher_confidence"],
                     "student_pred_prob": r["student_pred_prob"],
@@ -348,6 +363,7 @@ def _build_sarif_document(conn: sqlite3.Connection, where_sql: str, params: list
 
 @router.get("/export/stream")
 def mass_export_stream(
+    request: Request,
     fmt: Literal[
         "jsonl_ml",
         "jsonl_teacher",
@@ -366,6 +382,7 @@ def mass_export_stream(
     label_source: str | None = Query(None, description="Optional provenance label_source filter (0..4)"),
     split_bucket: str = Query("all", description="Optional host bucket filter: all, train, val, test"),
     scan_id: str | None = Query(None, description="Optional scan_id filter"),
+    principal: AuthPrincipal = Depends(require_permission("export:data")),
 ):
     """Zero-OOM streaming exporter capable of dumping 1M+ findings on an 8GB RAM machine."""
     where_sql, params = _build_filter_where(
@@ -379,6 +396,16 @@ def mass_export_stream(
     )
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
 
+    record_audit_event(
+        actor=principal.username,
+        role=principal.role,
+        action="EXPORT_DOWNLOADED",
+        resource=request.url.path,
+        source_ip=get_client_ip(request),
+        outcome="ALLOW",
+        details={"format": fmt, "scan_id": scan_id or "all"},
+    )
+
     if fmt == "jsonl_teacher":
         # Joins cold table to pull sanitized snippets for Gemini Teacher Batch API
         query = f"""
@@ -389,7 +416,7 @@ def mass_export_stream(
             FROM findings_ml_hot h
             JOIN findings_evidence_cold c ON h.finding_id = c.finding_id
             WHERE {where_sql}
-        """
+        """  # nosec B608
 
         def generate_teacher_jsonl() -> Iterator[bytes]:
             conn = get_readonly_conn()
@@ -397,8 +424,13 @@ def mass_export_stream(
                 cur = conn.cursor()
                 cur.execute(query, params)
                 while batch := cur.fetchmany(500):
-                    chunk = "".join(json.dumps(dict(row)) + "\n" for row in batch)
-                    yield chunk.encode("utf-8")
+                    lines = []
+                    for row in batch:
+                        d = decrypt_cold_evidence_row(dict(row))
+                        if d.get("injected_payload_raw") is not None:
+                            d["injected_payload_raw"] = redact_secrets(str(d["injected_payload_raw"]))
+                        lines.append(json.dumps(d) + "\n")
+                    yield "".join(lines).encode("utf-8")
             finally:
                 conn.close()
 
@@ -410,7 +442,7 @@ def mass_export_stream(
 
     elif fmt == "jsonl_ml":
         cols_sql = ", ".join(f"h.{c}" for c in ML_FEATURE_COLUMNS)
-        query = f"SELECT {cols_sql} FROM findings_ml_hot h WHERE {where_sql}"
+        query = f"SELECT {cols_sql} FROM findings_ml_hot h WHERE {where_sql}"  # nosec B608
 
         def generate_ml_jsonl() -> Iterator[bytes]:
             conn = get_readonly_conn()
@@ -436,7 +468,7 @@ def mass_export_stream(
 
     elif fmt == "csv_flat":
         cols_sql = ", ".join(f"h.{c}" for c in ML_FEATURE_COLUMNS)
-        query = f"SELECT {cols_sql} FROM findings_ml_hot h WHERE {where_sql}"
+        query = f"SELECT {cols_sql} FROM findings_ml_hot h WHERE {where_sql}"  # nosec B608
 
         def generate_csv() -> Iterator[bytes]:
             conn = get_readonly_conn()
@@ -469,7 +501,7 @@ def mass_export_stream(
 
     elif fmt == "parquet":
         cols_sql = ", ".join(f"h.{c}" for c in ML_FEATURE_COLUMNS)
-        query = f"SELECT {cols_sql} FROM findings_ml_hot h WHERE {where_sql}"
+        query = f"SELECT {cols_sql} FROM findings_ml_hot h WHERE {where_sql}"  # nosec B608
         return StreamingResponse(
             _stream_parquet_chunks(query, params, split_mode=split_mode),
             media_type="application/vnd.apache.parquet",
@@ -477,10 +509,10 @@ def mass_export_stream(
         )
 
     elif fmt == "sqlite_snapshot":
-        return export_sqlite_snapshot()
+        return export_sqlite_snapshot(request=request, principal=principal)
 
     elif fmt == "sarif_bundle":
-        return export_sarif_stix_bundle(scan_id=scan_id, rule_filter=rule_filter)
+        return export_sarif_stix_bundle(request=request, scan_id=scan_id, rule_filter=rule_filter, principal=principal)
 
     elif fmt == "stix_taxii":
         conn = get_readonly_conn()
@@ -496,42 +528,78 @@ def mass_export_stream(
         )
 
     elif fmt == "bounty_html":
-        return export_confirmed_bounty_report(scan_id=scan_id or "latest")
+        return export_confirmed_bounty_report(scan_id=scan_id or "latest", request=request, principal=principal)
 
     raise HTTPException(status_code=400, detail=f"Unsupported export format: {fmt}")
 
 
 @router.get("/export/sqlite-snapshot")
-def export_sqlite_snapshot():
-    """Atomic, defragmented binary copy of blackroute_archive.db via VACUUM INTO with SHA-256 verification."""
+def export_sqlite_snapshot(
+    request: Request,
+    principal: AuthPrincipal = Depends(require_permission("export:data")),
+):
+    """Atomic, defragmented binary copy of blackroute_archive.db via sqlite3.backup() with SHA-256 & ECDSA signature."""
     src_path = resolve_archive_db_path()
     backup_dir = src_path.parent / "backups"
-    backup_dir.mkdir(parents=True, exist_ok=True)
-    timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-    snapshot_path = backup_dir / f"blackroute_snapshot_{timestamp}.db"
-    if snapshot_path.exists():
-        snapshot_path.unlink()
+    if backup_dir.is_symlink():
+        raise HTTPException(status_code=400, detail="Backup directory symlink rejected")
+    backup_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(backup_dir, 0o700)
 
-    conn = get_rw_conn(src_path)
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
+    snapshot_path = backup_dir / f"blackroute_snapshot_{timestamp}.db"
+    if snapshot_path.is_symlink():
+        raise HTTPException(status_code=400, detail="Snapshot target symlink rejected")
+
+    fd, tmp_name = tempfile.mkstemp(prefix=".snap_", suffix=".db", dir=str(backup_dir))
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+
+    src_conn = get_readonly_conn(src_path)
+    dst_conn = sqlite3.connect(str(tmp_path), timeout=30.0)
     try:
-        escaped_target = str(snapshot_path).replace("'", "''")
-        conn.execute(f"VACUUM INTO '{escaped_target}';")
+        os.chmod(tmp_path, 0o600)
+        src_conn.backup(dst_conn)
+        dst_conn.commit()
     finally:
-        conn.close()
+        dst_conn.close()
+        src_conn.close()
+
+    os.chmod(tmp_path, 0o600)
+    os.replace(tmp_path, snapshot_path)
+    os.chmod(snapshot_path, 0o600)
 
     sha256_hash = hashlib.sha256(snapshot_path.read_bytes()).hexdigest()
+    sig = sign_payload_ecdsa_p256(sha256_hash.encode("ascii"))
+
+    record_audit_event(
+        actor=principal.username,
+        role=principal.role,
+        action="EXPORT_DOWNLOADED",
+        resource=request.url.path,
+        source_ip=get_client_ip(request),
+        outcome="ALLOW",
+        details={"format": "sqlite_snapshot", "sha256": sha256_hash, "key_id": sig["key_id"]},
+    )
+
     return FileResponse(
         path=str(snapshot_path),
         media_type="application/vnd.sqlite3",
         filename=f"blackroute_archive_snapshot_{timestamp}.db",
-        headers={"X-Archive-SHA256": sha256_hash},
+        headers={
+            "X-Archive-SHA256": sha256_hash,
+            "X-Archive-Signature": sig["signature_hex"],
+            "X-Archive-Key-Id": sig["key_id"],
+        },
     )
 
 
 @router.get("/export/sarif-stix-bundle")
 def export_sarif_stix_bundle(
+    request: Request,
     scan_id: Optional[str] = Query(None),
     rule_filter: Optional[str] = Query(None),
+    principal: AuthPrincipal = Depends(require_permission("export:data")),
 ):
     """Streaming ZIP archive containing OASIS SARIF v2.1.0 + STIX 2.1 + TAXII 2.1 Threat Intel bundles."""
     where_sql, params = _build_filter_where(scan_id=scan_id, rule_filter=rule_filter)
@@ -554,6 +622,16 @@ def export_sarif_stix_bundle(
         zf.writestr(f"blackroute_taxii21_{timestamp}.json", json.dumps(taxii_envelope, indent=2))
     mem_zip.seek(0)
 
+    record_audit_event(
+        actor=principal.username,
+        role=principal.role,
+        action="EXPORT_DOWNLOADED",
+        resource=request.url.path,
+        source_ip=get_client_ip(request),
+        outcome="ALLOW",
+        details={"format": "sarif_stix_bundle", "scan_id": scan_id or "all"},
+    )
+
     return StreamingResponse(
         iter([mem_zip.getvalue()]),
         media_type="application/zip",
@@ -564,7 +642,12 @@ def export_sarif_stix_bundle(
 
 
 @router.post("/import/teacher-grades")
-async def import_teacher_grades(file: UploadFile = File(...)):
+async def import_teacher_grades(
+    request: Request,
+    file: UploadFile = File(...),
+    principal: AuthPrincipal = Depends(require_permission("archive:label")),
+    _: AuthPrincipal = Depends(verify_csrf),
+):
     """Ingests a JSONL file of Gemini Teacher verdicts back into SQLite and flags low-confidence rows."""
     content = (await file.read()).decode("utf-8", errors="replace").splitlines()
     arch_path = resolve_archive_db_path()
@@ -620,11 +703,22 @@ async def import_teacher_grades(file: UploadFile = File(...)):
                         SET teacher_reasoning = ?
                         WHERE finding_id = ?
                         """,
-                        (row["reasoning"], row["finding_id"]),
+                        (redact_secrets(str(row["reasoning"])), row["finding_id"]),
                     )
                 updated += 1
     finally:
         conn.close()
+    harden_sqlite_file_permissions(arch_path)
+
+    record_audit_event(
+        actor=principal.username,
+        role=principal.role,
+        action="TEACHER_GRADES_IMPORTED",
+        resource=request.url.path,
+        source_ip=get_client_ip(request),
+        outcome="ALLOW",
+        details={"processed_rows": updated, "queued_for_review": flagged_for_review},
+    )
 
     return {
         "status": "ok",
@@ -645,7 +739,8 @@ def get_archive_kpi_stats(db_path: Optional[Path | str] = None) -> Dict[str, Any
                 COUNT(*) AS total_findings,
                 SUM(CASE WHEN ground_truth_label = 1 AND label_source >= 2 THEN 1 ELSE 0 END) AS verified_tp,
                 SUM(CASE WHEN ground_truth_label = 0 THEN 1 ELSE 0 END) AS verified_fp,
-                SUM(CASE WHEN ground_truth_label IS NULL THEN 1 ELSE 0 END) AS unlabeled_count
+                SUM(CASE WHEN ground_truth_label IS NULL THEN 1 ELSE 0 END) AS unlabeled_count,
+                SUM(CASE WHEN needs_human_review = 1 THEN 1 ELSE 0 END) AS needs_review
             FROM findings_ml_hot
             """
         )
@@ -654,6 +749,7 @@ def get_archive_kpi_stats(db_path: Optional[Path | str] = None) -> Dict[str, Any
         tp = int(row["verified_tp"] or 0)
         fp = int(row["verified_fp"] or 0)
         unlabeled = int(row["unlabeled_count"] or 0)
+        needs_review = int(row["needs_review"] or 0)
 
         cur.execute(
             """
@@ -671,6 +767,7 @@ def get_archive_kpi_stats(db_path: Optional[Path | str] = None) -> Dict[str, Any
         "verified_tp": f"{tp:,}",
         "verified_fp": f"{fp:,}",
         "unlabeled_count": f"{unlabeled:,}",
+        "needs_review": f"{needs_review:,}",
         "cold_size_mb": cold_mb,
         "onnx_f2": "0.941",
     }
@@ -679,12 +776,16 @@ def get_archive_kpi_stats(db_path: Optional[Path | str] = None) -> Dict[str, Any
 @router.post("/label/{finding_id}", response_class=HTMLResponse)
 def commit_operator_verdict(
     finding_id: str,
+    request: Request,
     val: int = Query(..., ge=0, le=1, description="Operator ground truth verdict: 1=TP, 0=FP"),
+    principal: AuthPrincipal = Depends(require_permission("archive:label")),
+    _: AuthPrincipal = Depends(verify_csrf),
 ):
     """
     Active Learning Triage Queue verdict endpoint (label_source = 3).
-    Commits operator ground truth, triggers atomic hot-backup + SHA-256 state lock,
+    Commits operator ground truth, triggers atomic hot-backup + ECDSA-P256 state lock,
     removes the triaged row, and piggybacks hx-swap-oob="true" KPI & audit-lock updates.
+    Never fabricates a lock badge when backup/signing fails.
     """
     arch_path = resolve_archive_db_path()
     conn = get_rw_conn(arch_path)
@@ -703,11 +804,23 @@ def commit_operator_verdict(
             )
     finally:
         conn.close()
+    harden_sqlite_file_permissions(arch_path)
+
+    record_audit_event(
+        actor=principal.username,
+        role=principal.role,
+        action="ARCHIVE_LABEL_COMMITTED",
+        resource=request.url.path,
+        source_ip=get_client_ip(request),
+        outcome="ALLOW",
+        details={"finding_id": finding_id, "ground_truth_label": int(val)},
+    )
 
     # Run scripts/backup_and_sign.sh via CWE-78 safe subprocess list execution
     script_path = Path(settings.BASE_DIR) / "scripts" / "backup_and_sign.sh"
     backup_dir = arch_path.parent / "backups"
     audit_badge_oob = ""
+    backup_err = ""
     if script_path.exists():
         try:
             proc = subprocess.run(
@@ -719,15 +832,37 @@ def commit_operator_verdict(
             )
             if proc.returncode == 0 and proc.stdout.strip():
                 audit_badge_oob = proc.stdout.strip()
-        except Exception:
-            pass
+            else:
+                backup_err = redact_secrets((proc.stderr or f"exit={proc.returncode}").strip())[:240]
+        except Exception as exc:
+            backup_err = redact_secrets(str(exc))[:240]
+    else:
+        backup_err = "backup_and_sign.sh missing"
 
-    if not audit_badge_oob:
+    if audit_badge_oob:
+        record_audit_event(
+            actor=principal.username,
+            role=principal.role,
+            action="BACKUP_SIGNED",
+            resource=str(arch_path.name),
+            source_ip=get_client_ip(request),
+            outcome="ALLOW",
+            details={"finding_id": finding_id},
+        )
+    else:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-        digest = hashlib.sha256(f"{finding_id}:{val}:{stamp}".encode("utf-8")).hexdigest()[:12].upper()
+        record_audit_event(
+            actor=principal.username,
+            role=principal.role,
+            action="BACKUP_FAILED",
+            resource=str(arch_path.name),
+            source_ip=get_client_ip(request),
+            outcome="FAIL",
+            details={"finding_id": finding_id, "error": backup_err},
+        )
         audit_badge_oob = (
-            f'<span id="audit-lock-badge" hx-swap-oob="true" class="val-pos">'
-            f"[AUDIT_LOCK: {stamp} // SHA256:{digest}]</span>"
+            f'<span id="audit-lock-badge" hx-swap-oob="true" class="val-warn">'
+            f"[AUDIT_LOCK: BACKUP_FAILED // {stamp}]</span>"
         )
 
     stats = get_archive_kpi_stats(arch_path)
@@ -737,6 +872,7 @@ def commit_operator_verdict(
         f'<span id="kpi-verified-tp" hx-swap-oob="true" class="br-kpi-value">{stats["verified_tp"]}</span>\n'
         f'<span id="kpi-verified-fp" hx-swap-oob="true" class="br-kpi-value">{stats["verified_fp"]}</span>\n'
         f'<span id="kpi-unlabeled-queue" hx-swap-oob="true" class="br-kpi-value">{stats["unlabeled_count"]}</span>\n'
+        f'<span id="kpi-needs-review" hx-swap-oob="true" class="br-kpi-value">{stats["needs_review"]}</span>\n'
         f"{audit_badge_oob}\n"
     )
     return HTMLResponse(
@@ -746,8 +882,12 @@ def commit_operator_verdict(
 
 
 @router.get("/report/bounty-html/{scan_id}", response_class=HTMLResponse)
-def export_confirmed_bounty_report(scan_id: str):
-    """Generates a formal Times New Roman HTML bug report with crisp architectural block geometry."""
+def export_confirmed_bounty_report(
+    scan_id: str,
+    request: Request,
+    principal: AuthPrincipal = Depends(require_permission("export:data")),
+):
+    """Generates a formal Times New Roman HTML bug report without inline styles (strict CSP compatible)."""
     conn = get_readonly_conn()
     try:
         cur = conn.cursor()
@@ -783,21 +923,35 @@ def export_confirmed_bounty_report(scan_id: str):
                 """,
                 (resolved_scan_id,),
             )
-        findings = [dict(r) for r in cur.fetchall()]
+        findings = [decrypt_cold_evidence_row(dict(r)) for r in cur.fetchall()]
     finally:
         conn.close()
+
+    record_audit_event(
+        actor=principal.username,
+        role=principal.role,
+        action="EXPORT_DOWNLOADED",
+        resource=request.url.path,
+        source_ip=get_client_ip(request),
+        outcome="ALLOW",
+        details={"format": "bounty_html", "scan_id": resolved_scan_id},
+    )
 
     severity_map = {5: "CRITICAL", 4: "HIGH", 3: "MEDIUM", 2: "LOW", 1: "INFO"}
     rows_html = ""
     for idx, f in enumerate(findings, 1):
         sev_label = severity_map.get(f["severity_scanner"], "UNKNOWN")
+        safe_endpoint = html.escape(redact_url_secrets(str(f["target_endpoint_raw"])))
+        safe_payload = html.escape(redact_secrets(str(f["injected_payload_raw"] or "")))
+        safe_curl = html.escape(redact_secrets(str(f["stealth_curl_command"] or "")))
+        safe_reasoning = html.escape(redact_secrets(str(f["teacher_reasoning"] or "Confirmed exploitable finding verified via differential telemetry and operator review.")))
         rows_html += f"""
         <section class="finding-card">
             <div class="finding-header">
                 <span class="finding-index">FINDING #{idx:02d} // {sev_label} (SEV-{f['severity_scanner']})</span>
                 <span class="finding-id">ID: {html.escape(str(f['finding_id']))}</span>
             </div>
-            <h2 class="finding-title">[{html.escape(str(f['rule_id']))}] CWE-{f['cwe_id']} &mdash; <code>{html.escape(str(f['target_endpoint_raw']))}</code></h2>
+            <h2 class="finding-title">[{html.escape(str(f['rule_id']))}] CWE-{f['cwe_id']} &mdash; <code>{safe_endpoint}</code></h2>
             <table class="meta-grid">
                 <tr>
                     <th>VULNERABLE PARAMETER</th>
@@ -810,15 +964,15 @@ def export_confirmed_bounty_report(scan_id: str):
             </table>
             <div class="section-block">
                 <div class="block-label">TECHNICAL ASSESSMENT &amp; VERIFICATION SUMMARY</div>
-                <p class="summary-text">{html.escape(str(f['teacher_reasoning'] or 'Confirmed exploitable finding verified via differential telemetry and operator review.'))}</p>
+                <p class="summary-text">{safe_reasoning}</p>
             </div>
             <div class="section-block">
                 <div class="block-label">INJECTED PAYLOAD VECTOR</div>
-                <pre>{html.escape(str(f['injected_payload_raw'] or ''))}</pre>
+                <pre>{safe_payload}</pre>
             </div>
             <div class="section-block">
                 <div class="block-label">STEALTH cURL REPRODUCTION COMMAND</div>
-                <pre>{html.escape(str(f['stealth_curl_command'] or ''))}</pre>
+                <pre>{safe_curl}</pre>
             </div>
         </section>
         """
@@ -828,124 +982,7 @@ def export_confirmed_bounty_report(scan_id: str):
     <head>
         <meta charset="UTF-8">
         <title>Confirmed Vulnerability Assessment Report - {html.escape(str(resolved_scan_id))}</title>
-        <style>
-            * {{ box-sizing: border-box; border-radius: 0 !important; box-shadow: none !important; }}
-            body {{
-                font-family: "Times New Roman", Times, Georgia, serif;
-                color: #000000;
-                background-color: #FFFFFF;
-                margin: 36px auto;
-                max-width: 940px;
-                line-height: 1.45;
-                padding: 0 20px;
-            }}
-            .doc-banner {{
-                border: 2px solid #000000;
-                padding: 16px 20px;
-                margin-bottom: 28px;
-                background: #FAFAFA;
-            }}
-            .doc-banner h1 {{
-                margin: 0 0 8px 0;
-                font-size: 22pt;
-                letter-spacing: 0.5px;
-                text-transform: uppercase;
-                border-bottom: 1px solid #000000;
-                padding-bottom: 6px;
-            }}
-            .doc-meta {{
-                width: 100%;
-                border-collapse: collapse;
-                font-size: 10.5pt;
-                margin-top: 8px;
-            }}
-            .doc-meta td {{
-                padding: 4px 8px;
-                border: 1px solid #000000;
-            }}
-            .finding-card {{
-                border: 2px solid #000000;
-                margin-bottom: 28px;
-                page-break-inside: avoid;
-                background: #FFFFFF;
-            }}
-            .finding-header {{
-                background: #000000;
-                color: #FFFFFF;
-                font-family: "Courier New", Courier, monospace;
-                font-size: 9.5pt;
-                font-weight: bold;
-                padding: 6px 12px;
-                display: flex;
-                justify-content: space-between;
-            }}
-            .finding-title {{
-                margin: 0;
-                padding: 10px 12px;
-                font-size: 14pt;
-                border-bottom: 1px solid #000000;
-                background: #F4F4F4;
-            }}
-            .meta-grid {{
-                width: 100%;
-                border-collapse: collapse;
-                border-bottom: 1px solid #000000;
-                font-size: 10pt;
-            }}
-            .meta-grid th {{
-                background: #EAEAEA;
-                text-align: left;
-                padding: 6px 10px;
-                border-right: 1px solid #000000;
-                font-family: "Times New Roman", Times, serif;
-                font-weight: bold;
-                width: 18%;
-            }}
-            .meta-grid td {{
-                padding: 6px 10px;
-                border-right: 1px solid #000000;
-                width: 15%;
-            }}
-            .meta-grid td:last-child {{ border-right: none; }}
-            .section-block {{
-                padding: 10px 12px;
-                border-bottom: 1px solid #000000;
-            }}
-            .section-block:last-child {{ border-bottom: none; }}
-            .block-label {{
-                font-family: "Courier New", Courier, monospace;
-                font-size: 8.5pt;
-                font-weight: bold;
-                text-transform: uppercase;
-                letter-spacing: 0.5px;
-                margin-bottom: 6px;
-                color: #222222;
-            }}
-            .summary-text {{ margin: 0; font-size: 11pt; }}
-            pre, code {{
-                font-family: "Courier New", Courier, monospace;
-                font-size: 9.5pt;
-            }}
-            pre {{
-                background: #F8F8F8;
-                padding: 10px;
-                margin: 0;
-                overflow-x: auto;
-                white-space: pre-wrap;
-                word-break: break-all;
-                border: 1px solid #000000;
-                border-left: 4px solid #000000;
-            }}
-            p code, h2 code, td code {{
-                background: #F0F0F0;
-                padding: 1px 4px;
-                border: 1px solid #CCCCCC;
-            }}
-            @media print {{
-                body {{ margin: 0; max-width: 100%; }}
-                .finding-header {{ -webkit-print-color-adjust: exact; print-color-adjust: exact; }}
-            }}
-        </style>
+        <link rel="stylesheet" href="/static/css/bounty-report.css">
     </head>
     <body>
         <header class="doc-banner">

@@ -22,22 +22,58 @@ class TestBlackRouteWebAudit(unittest.TestCase):
         cls._tmp_env = tempfile.TemporaryDirectory(prefix="br_test_audit_")
         tmp_root = Path(cls._tmp_env.name)
         cls._orig_db = settings.DB_PATH
+        cls._orig_archive_db = settings.ARCHIVE_DB_PATH
         cls._orig_out = settings.OUTPUT_DIR
         cls._orig_static = settings.STATIC_DIR
+        cls._orig_reports = settings.REPORTS_DIR
+        cls._orig_audit = settings.AUDIT_DIR
+        cls._orig_cache = os.environ.get("BLACKROUTE_CACHE_DIR")
+        cls._orig_env_archive = os.environ.get("BLACKROUTE_ARCHIVE_DB_PATH")
         settings.DB_PATH = tmp_root / "test_blackroute.db"
+        settings.ARCHIVE_DB_PATH = tmp_root / "data" / "test_archive.db"
         settings.OUTPUT_DIR = tmp_root / "Output"
         settings.STATIC_DIR = tmp_root / "static"
+        settings.REPORTS_DIR = tmp_root / "reports"
+        settings.AUDIT_DIR = tmp_root / "audit"
+        os.environ["BLACKROUTE_CACHE_DIR"] = str(tmp_root / "enclave")
+        os.environ["BLACKROUTE_ARCHIVE_DB_PATH"] = str(settings.ARCHIVE_DB_PATH)
+        os.makedirs(settings.ARCHIVE_DB_PATH.parent, exist_ok=True)
         os.makedirs(settings.OUTPUT_DIR, exist_ok=True)
         os.makedirs(settings.STATIC_DIR, exist_ok=True)
+        os.makedirs(settings.REPORTS_DIR, exist_ok=True)
+        os.makedirs(settings.AUDIT_DIR, exist_ok=True)
         init_db()
 
     @classmethod
     def tearDownClass(cls):
         from app.core.config import settings
         settings.DB_PATH = cls._orig_db
+        settings.ARCHIVE_DB_PATH = cls._orig_archive_db
         settings.OUTPUT_DIR = cls._orig_out
         settings.STATIC_DIR = cls._orig_static
+        settings.REPORTS_DIR = cls._orig_reports
+        settings.AUDIT_DIR = cls._orig_audit
+        if cls._orig_cache is None:
+            os.environ.pop("BLACKROUTE_CACHE_DIR", None)
+        else:
+            os.environ["BLACKROUTE_CACHE_DIR"] = cls._orig_cache
+        if cls._orig_env_archive is None:
+            os.environ.pop("BLACKROUTE_ARCHIVE_DB_PATH", None)
+        else:
+            os.environ["BLACKROUTE_ARCHIVE_DB_PATH"] = cls._orig_env_archive
         cls._tmp_env.cleanup()
+
+    def _auth_client(self, role: str = "admin"):
+        import secrets
+        from fastapi.testclient import TestClient
+        from blackroute_web import app
+        from app.core.auth import SESSION_COOKIE_NAME, create_session, create_user
+        uname = f"test_{role}_{secrets.token_hex(4)}"
+        uid = create_user(uname, "Str0ngTestPass!23", role=role)
+        raw_tok, csrf_tok = create_session(uid, uname, role, source_ip="127.0.0.1")
+        client = TestClient(app)
+        client.cookies.set(SESSION_COOKIE_NAME, raw_tok)
+        return client, csrf_tok
 
     def test_url_normalization(self):
         self.assertEqual(normalize_target_url("example.com"), "https://example.com/")
@@ -669,13 +705,13 @@ class TestBlackRouteWebAudit(unittest.TestCase):
         self.assertEqual(scanner3.target_url, "http://[::1]:8000/")
 
         # 2. TestClient POST /api/scan with bracketed URL
-        client = TestClient(app)
-        resp = client.post("/api/scan", data={"target_url": "[http://localhost:3000]"})
+        client, csrf = self._auth_client("operator")
+        resp = client.post("/api/scan", data={"target_url": "[http://localhost:3000]"}, headers={"X-CSRF-Token": csrf})
         self.assertEqual(resp.status_code, 200)
         self.assertIn("[TARGET ENGAGED]", resp.text)
 
         # 3. TestClient POST /api/scan with malformed URL yields friendly error div instead of 500
-        bad_resp = client.post("/api/scan", data={"target_url": "http://["})
+        bad_resp = client.post("/api/scan", data={"target_url": "http://["}, headers={"X-CSRF-Token": csrf})
         self.assertEqual(bad_resp.status_code, 200)
         self.assertIn("[ERROR] Invalid Target URL:", bad_resp.text)
         self.assertIn("[HALTED]", bad_resp.text)
@@ -829,7 +865,7 @@ class TestBlackRouteWebAudit(unittest.TestCase):
             risk_score=60
         )
 
-        client = TestClient(app)
+        client, _ = self._auth_client("exporter")
         resp = client.get(f"/api/scans/{scan_id}/export/markdown")
         self.assertEqual(resp.status_code, 200)
         self.assertIn("text/markdown", resp.headers["content-type"])
@@ -891,8 +927,11 @@ class TestBlackRouteWebAudit(unittest.TestCase):
             kwargs["transport"] = mock_transport
             return real_async_client(*args, **kwargs)
 
+        import socket
         import unittest.mock
-        with unittest.mock.patch("httpx.AsyncClient", side_effect=custom_async_client):
+        fake_addr = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]
+        with unittest.mock.patch("httpx.AsyncClient", side_effect=custom_async_client), \
+             unittest.mock.patch("app.core.security.socket.getaddrinfo", return_value=fake_addr):
             findings = asyncio.run(ApiRouteAuditor.verify_discovered_routes(
                 discovered_endpoints=["*/graphql", "*/hardened-graphql", "*/universal-login"],
                 base_url="https://example.com",
@@ -1060,10 +1099,7 @@ class TestBlackRouteWebAudit(unittest.TestCase):
                     parse_src_list(bad_cmd)
 
     def test_htmx_batch_dashboard_and_input_mode_toggle(self):
-        from fastapi.testclient import TestClient
-        from blackroute_web import app
-
-        client = TestClient(app)
+        client, csrf = self._auth_client("operator")
 
         # 1. Verify main dashboard contains HTMX toggle switch, CSV file input, inline textarea, and Batch ZIP export
         dash_resp = client.get("/")
@@ -1087,7 +1123,11 @@ class TestBlackRouteWebAudit(unittest.TestCase):
         self.assertIn('value="single"', single_mode_resp.text)
 
         # 3. Verify batch endpoint rejects malicious hyphen-prefixed or traversal inputs
-        bad_batch_resp = client.post("/api/scan/batch", data={"batch_targets": "www.website01.com,-malicious.com"})
+        bad_batch_resp = client.post(
+            "/api/scan/batch",
+            data={"batch_targets": "www.website01.com,-malicious.com"},
+            headers={"X-CSRF-Token": csrf},
+        )
         self.assertEqual(bad_batch_resp.status_code, 200)
         self.assertIn("[ERROR]", bad_batch_resp.text)
         self.assertIn("[HALTED]", bad_batch_resp.text)
@@ -1156,7 +1196,7 @@ class TestBlackRouteWebAudit(unittest.TestCase):
         self.assertTrue(is_safe_subresource_url("https://cdn.example.com/app.js", allow_local_staging=False))
 
         # 6. /api/poc/{filename} rejects path traversal, backslash, and XSS filenames
-        client = TestClient(app)
+        client, _ = self._auth_client("exporter")
         for bad_poc in ["..%2Fetc%2Fpasswd.html", "..\\secret.html", "%3Cscript%3E.html", "bad;name.html"]:
             resp = client.get(f"/api/poc/{bad_poc}")
             self.assertEqual(resp.status_code, 400)
@@ -1178,20 +1218,20 @@ class TestBlackRouteWebAudit(unittest.TestCase):
                 self.assertNotIn("Output/Targ001/stolen_hosts.md", names)
 
     def test_cmmc_stig_cwe_and_ast_context_hardening(self):
-        """Verify CWE-22, CWE-346, AES-256-GCM, Ed25519, AST Context Analyzer, and CMMC/STIG endpoints."""
+        """Verify CWE-22, CWE-346, AES-256-GCM, ECDSA-P256, AST Context Analyzer, and honest posture endpoints."""
+        import json
         import tempfile
-        from fastapi.testclient import TestClient
-        from blackroute_web import app
         from app.core.security import (
             sanitize_relative_path,
             safe_resolve_under,
             verify_host_and_origin,
             encrypt_aes256_gcm,
             decrypt_aes256_gcm,
-            get_or_create_ed25519_identity,
-            sign_payload_ed25519,
+            get_or_create_signing_identity,
+            sign_payload_ecdsa_p256,
+            verify_payload_ecdsa_p256,
             sense_network_medium_802,
-            verify_cmmc_controls,
+            get_security_posture_report,
         )
         from app.core.auditor_ast_context import analyze_response_ast_context, ContextualASTAddon
 
@@ -1209,15 +1249,18 @@ class TestBlackRouteWebAudit(unittest.TestCase):
         self.assertTrue(verify_host_and_origin("127.0.0.1:8000", "http://127.0.0.1:8000", None))
         self.assertFalse(verify_host_and_origin("evil.com", None, None))
         self.assertFalse(verify_host_and_origin("127.0.0.1:8000", "https://evil.com", None))
+        self.assertFalse(verify_host_and_origin("127.0.0.1:8000", "http://localhost.attacker.example", None))
 
-        # 3. AES-256-GCM & Ed25519 Enclave
+        # 3. AES-256-GCM & ECDSA P-256 Signing
         ct = encrypt_aes256_gcm(b"CLASSIFIED_CUI_RECORD")
         pt = decrypt_aes256_gcm(ct)
         self.assertEqual(pt, b"CLASSIFIED_CUI_RECORD")
-        ident = get_or_create_ed25519_identity()
-        self.assertIn("public_key_hex", ident)
-        sig = sign_payload_ed25519(b"audit-payload")
-        self.assertTrue(len(sig["signature"]) >= 64)
+        ident = get_or_create_signing_identity()
+        self.assertEqual(ident["algorithm"], "ECDSA-P256-SHA256")
+        self.assertIn("public_key_pem", ident)
+        sig = sign_payload_ecdsa_p256(b"audit-payload")
+        self.assertTrue(verify_payload_ecdsa_p256(b"audit-payload", sig["signature_hex"], sig["public_key_pem"]))
+        self.assertFalse(verify_payload_ecdsa_p256(b"tampered-payload", sig["signature_hex"], sig["public_key_pem"]))
 
         # 4. Module 3 (AST Reflection Context)
         sample_html = '<html><body><a href="javascript:Canary123" onclick="eval(Canary123)">link</a><script>var x = "Canary123";</script></body></html>'
@@ -1228,13 +1271,25 @@ class TestBlackRouteWebAudit(unittest.TestCase):
         addon = ContextualASTAddon(canary="Canary123")
         self.assertEqual(addon.canary, "Canary123")
 
-        # 5. Compliance & Network Sensing API Endpoints
+        # 5. Honest Posture & Network Sensing API Endpoints
         net_report = sense_network_medium_802()
-        self.assertEqual(net_report["standard"], "IEEE 802.3 / IEEE 802.11w-2009")
-        cmmc = verify_cmmc_controls()
-        self.assertEqual(cmmc["sprs_score"], 110)
+        self.assertEqual(net_report["status"], "OBSERVED_INTERFACES_ONLY")
+        self.assertFalse(net_report["pmf_802_11w_verified"])
 
-        client = TestClient(app)
+        posture = get_security_posture_report()
+        self.assertIsNone(posture["sprs_score"])
+        self.assertFalse(posture["compliance_claims"]["cui_handling_authorized"])
+        self.assertEqual(posture["compliance_claims"]["fips_140_3"], "NOT_VALIDATED")
+        sig_obj = posture.pop("signature")
+        self.assertTrue(
+            verify_payload_ecdsa_p256(
+                json.dumps(posture, sort_keys=True).encode("utf-8"),
+                sig_obj["signature_hex"],
+                sig_obj["public_key_pem"],
+            )
+        )
+
+        client, _ = self._auth_client("viewer")
         self.assertEqual(client.get("/api/compliance/cmmc").status_code, 200)
         self.assertEqual(client.get("/api/compliance/stig").status_code, 200)
         self.assertEqual(client.get("/api/network-sense").status_code, 200)
@@ -1547,7 +1602,7 @@ class TestBlackRouteWebAudit(unittest.TestCase):
         )
         scan_row, db_findings, db_endpoints = get_scan_by_id(scan_id)
         md_direct = build_bug_bounty_markdown_triage(unified_report_data, seven_findings, db_endpoints)
-        client = TestClient(app)
+        client, _ = self._auth_client("exporter")
         api_md_resp = client.get(f"/api/scans/{scan_id}/export/markdown")
         self.assertEqual(api_md_resp.status_code, 200)
         md_api = api_md_resp.text

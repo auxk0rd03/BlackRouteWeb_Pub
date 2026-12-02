@@ -1,127 +1,131 @@
 {% extends "layout.html" %}
 
 {% block content %}
+{% if onboarding_complete %}
+<div class="onboarding-banner" role="status">
+    <span>Administrator account initialized.</span>
+    <a href="/ui/account" class="topbar-link-dark">Manage Accounts</a>
+</div>
+{% endif %}
 <div class="dashboard layout-grid">
     <div class="left-col">
-        <div class="status-bar" style="margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
-            <p style="margin: 0; color: var(--text-secondary); font-weight: 600; font-size: 0.9em;">STATUS: <span class="status-ok">OPERATIONAL</span></p>
+        <div class="status-bar status-bar-row">
+            <p class="status-bar-text">Engine Status</p>
             <div hx-get="/api/engines-status" hx-trigger="load, every 10s" hx-swap="innerHTML"></div>
         </div>
 
         <div class="panel control-panel" id="scan-mode-panel">
-            <div class="input-mode-selector" style="display: flex; gap: 0; margin-bottom: 14px; border: 1px solid var(--border-primary);">
+            <div class="input-mode-selector">
                 <button type="button"
                         id="toggle-single-mode"
+                        data-mode="single"
                         class="btn mode-toggle-btn active"
                         hx-get="/api/input-mode?mode=single"
                         hx-target="#scan-mode-panel"
-                        hx-swap="innerHTML"
-                        onclick="if(window.setInputMode) window.setInputMode('single');"
-                        style="flex: 1; background-color: var(--accent-color); color: #ffffff; border-color: var(--accent-color);">
+                        hx-swap="innerHTML">
                     Single Target Domain
                 </button>
                 <button type="button"
                         id="toggle-batch-mode"
+                        data-mode="batch"
                         class="btn mode-toggle-btn"
                         hx-get="/api/input-mode?mode=batch"
                         hx-target="#scan-mode-panel"
-                        hx-swap="innerHTML"
-                        onclick="if(window.setInputMode) window.setInputMode('batch');"
-                        style="flex: 1;">
+                        hx-swap="innerHTML">
                     Batch Domain Import
                 </button>
             </div>
 
             <form id="scan-control-form" hx-post="/api/scan" hx-target="#logs-area" hx-swap="innerHTML" hx-encoding="multipart/form-data" enctype="multipart/form-data">
                 <input type="hidden" id="input_mode" name="input_mode" value="single">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token or '' }}">
 
-                <div id="single-target-controls" style="display: block;">
-                    <label for="target_url" style="color: var(--text-secondary); font-weight: 600; font-size: 0.85em; display: block; margin-bottom: 5px; text-transform: uppercase;">
-                        TARGET WEB APPLICATION / DOMAIN:
+                <div id="single-target-controls" class="panel-visible">
+                    <label for="target_url" class="field-label">
+                        Target URL or Domain
                     </label>
                     <div class="input-group">
                         <input type="text" id="target_url" name="target_url" placeholder="https://app.example.com or http://localhost:3000" autocomplete="off" required>
-                        <button type="submit" class="btn-scan btn">ENGAGE</button>
+                        <button type="submit" class="btn-scan btn">Start Scan</button>
                     </div>
                 </div>
 
-                <div id="batch-target-controls" style="display: none;">
-                    <label for="src_list_file" style="color: var(--text-secondary); font-weight: 600; font-size: 0.85em; display: block; margin-bottom: 5px; text-transform: uppercase;">
-                        BULK SOURCE FILE UPLOAD (src_list.csv):
+                <div id="batch-target-controls" class="panel-hidden">
+                    <label for="src_list_file" class="field-label">
+                        CSV File Upload (src_list.csv)
                     </label>
-                    <div class="input-group" style="margin-bottom: 10px;">
-                        <input type="file" id="src_list_file" name="src_list_file" accept=".csv,text/csv" style="flex-grow: 1; background-color: var(--bg-color); border: 1px solid var(--border-secondary); color: var(--text-primary); padding: 8px; font-size: 0.85em;">
+                    <div class="input-group mb-10">
+                        <input type="file" id="src_list_file" name="src_list_file" accept=".csv,text/csv" class="file-input-dark">
                     </div>
-                    <label for="batch_targets" style="color: var(--text-secondary); font-weight: 600; font-size: 0.85em; display: block; margin-bottom: 5px; text-transform: uppercase;">
-                        INLINE COMMA-SEPARATED TARGET DOMAINS:
+                    <label for="batch_targets" class="field-label">
+                        Comma-Separated Target Domains
                     </label>
-                    <textarea id="batch_targets" name="batch_targets" rows="3" placeholder="www.website01.com,www.website02.com,www.website99.com" style="width: 100%; box-sizing: border-box; background-color: var(--bg-color); border: 1px solid var(--border-secondary); color: var(--text-primary); padding: 10px; font-family: var(--font-mono); font-size: 0.85em; margin-bottom: 10px;"></textarea>
-                    <div style="display: flex; gap: 10px; align-items: center;">
-                        <button type="submit" class="btn-scan btn" style="flex: 1;">ENGAGE BATCH RECON</button>
-                        <a href="/api/export/batch-zip" class="btn btn-batch-export" target="_blank" style="text-align: center;">[ EXPORT BATCH ZIP ]</a>
+                    <textarea id="batch_targets" name="batch_targets" rows="3" placeholder="www.website01.com,www.website02.com" class="batch-textarea"></textarea>
+                    <div class="batch-btn-row">
+                        <button type="submit" class="btn-scan btn flex-1">Start Batch Scan</button>
+                        <a href="/api/export/batch-zip" class="btn btn-batch-export" target="_blank">Export Batch ZIP</a>
                     </div>
                 </div>
 
-                <div class="options-group" style="margin-top: 14px; font-size: 0.82em; color: var(--text-secondary); display: flex; flex-direction: column; gap: 8px;">
-                    <div style="display: flex; align-items: center; gap: 8px;">
-                        <input type="checkbox" id="stealth_mode" name="stealth_mode" checked style="cursor: pointer;">
-                        <label for="stealth_mode" style="cursor: pointer; color: var(--accent-color); font-weight: 600;">Enable Stealth Protocol (Passive Recon &amp; Rate Jitter — Low SOC Footprint)</label>
+                <div class="options-group">
+                    <div class="option-row">
+                        <input type="checkbox" id="stealth_mode" name="stealth_mode" checked class="pointer">
+                        <label for="stealth_mode" class="pointer option-accent">Stealth Mode (suppress active path probes &amp; add request jitter)</label>
                     </div>
-                    <div style="display: flex; align-items: center; gap: 8px;">
-                        <input type="checkbox" id="shadow_mode" name="shadow_mode" style="cursor: pointer;">
-                        <label for="shadow_mode" style="cursor: pointer;">Enable Shadow Architecture (Retain low-entropy secrets &amp; raw findings)</label>
+                    <div class="option-row">
+                        <input type="checkbox" id="shadow_mode" name="shadow_mode" class="pointer">
+                        <label for="shadow_mode" class="pointer">Include Low-Confidence Findings (retain low-entropy matches)</label>
                     </div>
-                    <div style="display: flex; align-items: center; gap: 8px;">
-                        <input type="checkbox" id="local_staging" name="local_staging" style="cursor: pointer;">
-                        <label for="local_staging" style="cursor: pointer; color: var(--warning-color);">Enable Local Staging Mode (Permit auditing 127.0.0.1 / private test targets)</label>
+                    <div class="option-row">
+                        <input type="checkbox" id="local_staging" name="local_staging" class="pointer">
+                        <label for="local_staging" class="pointer option-warn">Allow Local / Private Targets (127.0.0.1 &amp; private networks)</label>
                     </div>
                 </div>
 
-                <details style="margin-top: 12px; font-size: 0.82em; color: var(--text-secondary);">
-                    <summary style="cursor: pointer; font-weight: 600;">[+] Advanced Authentication &amp; Engagement Headers</summary>
-                    <div style="margin-top: 8px;">
-                        <label for="engagement_id" style="display: block; margin-bottom: 4px;">Authorized Engagement ID (X-Security-Engagement for SOC Whitelisting):</label>
-                        <input type="text" id="engagement_id" name="engagement_id" placeholder="CN-AUDIT-2026-X" style="width: 100%; margin-bottom: 8px;">
+                <details class="auth-details">
+                    <summary class="auth-summary">Target Authentication &amp; Engagement Headers</summary>
+                    <div class="mt-8">
+                        <label for="engagement_id" class="block-label">Engagement ID (X-Security-Engagement)</label>
+                        <input type="text" id="engagement_id" name="engagement_id" placeholder="CN-AUDIT-2026-X" class="full-input">
                     </div>
-                    <div style="margin-top: 4px;">
-                        <label for="auth_header" style="display: block; margin-bottom: 4px;">Authorization Header (Bearer / Token / Cookie):</label>
-                        <input type="text" id="auth_header" name="auth_header" placeholder="Bearer eyJhbGciOi..." style="width: 100%; margin-bottom: 8px;">
+                    <div class="mt-4">
+                        <label for="auth_header" class="block-label">Authorization Header</label>
+                        <input type="password" id="auth_header" name="auth_header" autocomplete="off" placeholder="Bearer ..." class="full-input">
                     </div>
-                    <div style="margin-top: 8px;">
-                        <label for="auth_macros" style="display: block; margin-bottom: 4px;">Authentication Macros (JSON for session refresh):</label>
-                        <textarea id="auth_macros" name="auth_macros" placeholder='[{"method": "POST", "url": "https://api.example.com/login", "json": {"username": "user", "password": "pass"}, "extract_token": "token", "extract_cookies": ["session_id"]}]' style="width: 100%; height: 80px; font-family: var(--font-mono); font-size: 0.75em;"></textarea>
-                        <div style="font-size: 0.7em; color: var(--text-secondary); margin-top: 2px;">JSON array of auth steps for automatic session refresh on 401 errors</div>
+                    <div class="mt-8">
+                        <label for="auth_macros" class="block-label">Session Refresh Macros (JSON)</label>
+                        <textarea id="auth_macros" name="auth_macros" placeholder='[{"method": "POST", "url": "https://api.example.com/login", "json": {"username": "user", "password": "pass"}, "extract_token": "token", "extract_cookies": ["session_id"]}]' class="macro-textarea"></textarea>
                     </div>
                 </details>
             </form>
         </div>
 
         <div class="panel logs-container">
-            <div style="display: flex; justify-content: space-between; align-items: center;">
-                <div class="logs-header" style="color: var(--sub-accent); font-weight: 600; font-size: 0.85em; text-transform: uppercase;">System Mission Logs</div>
-                <span id="sse-badge" style="font-size: 0.72em; color: var(--accent-color); border: 1px solid var(--accent-color); padding: 1px 6px; border-radius: 2px;">LIVE SSE PUSH</span>
+            <div class="logs-header-row">
+                <div class="logs-header logs-header-title">Scan Log</div>
+                <span id="sse-badge" class="sse-badge">SSE IDLE</span>
             </div>
             <div id="logs-area" class="logs-stream">
-                <span>> READY FOR MISSION TARGET...</span>
+                <span>Ready. Enter a target URL or upload a CSV list to begin.</span>
             </div>
         </div>
     </div>
 
     <div class="right-col">
-        <div id="results-area" style="height: 100%;">
-            <div class="panel" style="display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; border-style: dashed; color: var(--text-secondary);">
-                <div style="margin-bottom: 20px; font-size: 0.95em;">
-                    <span>Awaiting Target Execution and Intercept Stream...</span>
+        <div id="results-area" class="results-area-full">
+            <div class="panel awaiting-panel">
+                <div class="awaiting-title">
+                    <span>Run a scan to inspect findings, or export artifacts from the latest scan.</span>
                 </div>
-                <div class="report-generation" style="text-align: center;">
-                    <div style="font-size: 0.85em; text-transform: uppercase; margin-bottom: 10px; color: var(--sub-accent); font-weight: 600;">Report Artifact Export</div>
-                    <div style="display: flex; gap: 10px; flex-wrap: wrap; justify-content: center;">
-                        <a href="/api/export/report-latest" class="btn" target="_blank">[ ACCESS VIDS AUDIT REPORT ]</a>
-                        <a href="/api/export/stix" class="btn" target="_blank">Export STIX 2.1</a>
-                        <a href="/api/export/taxii" class="btn" target="_blank">Export TAXII</a>
-                        <a href="/api/export/sarif" class="btn" target="_blank">Export SARIF</a>
-                        <a href="/api/export/markdown" class="btn" target="_blank">Export Triage MD</a>
-                        <a href="/api/export/batch-zip" class="btn btn-batch-export" target="_blank">[ DOWNLOAD BATCH ZIP ARCHIVE ]</a>
+                <div class="report-generation report-generation-centered">
+                    <div class="report-generation-title">Latest Scan Exports</div>
+                    <div class="export-btn-row">
+                        <a href="/api/export/report-latest" class="btn" target="_blank">VIDS PDF Report</a>
+                        <a href="/api/export/stix" class="btn" target="_blank">STIX 2.1</a>
+                        <a href="/api/export/taxii" class="btn" target="_blank">TAXII 2.1</a>
+                        <a href="/api/export/sarif" class="btn" target="_blank">SARIF</a>
+                        <a href="/api/export/markdown" class="btn" target="_blank">Markdown Triage</a>
+                        <a href="/api/export/batch-zip" class="btn btn-batch-export" target="_blank">Batch ZIP</a>
                     </div>
                 </div>
             </div>
@@ -129,89 +133,5 @@
     </div>
 </div>
 
-<script>
-    window.setInputMode = function(mode) {
-        const isBatch = (mode === 'batch');
-        const modeInput = document.getElementById('input_mode');
-        const singleCtrl = document.getElementById('single-target-controls');
-        const batchCtrl = document.getElementById('batch-target-controls');
-        const targetUrlInput = document.getElementById('target_url');
-        const singleBtn = document.getElementById('toggle-single-mode');
-        const batchBtn = document.getElementById('toggle-batch-mode');
-        const form = document.getElementById('scan-control-form');
-
-        if (modeInput) modeInput.value = isBatch ? 'batch' : 'single';
-        if (singleCtrl) singleCtrl.style.display = isBatch ? 'none' : 'block';
-        if (batchCtrl) batchCtrl.style.display = isBatch ? 'block' : 'none';
-        if (targetUrlInput) {
-            if (isBatch) {
-                targetUrlInput.removeAttribute('required');
-            } else {
-                targetUrlInput.setAttribute('required', 'required');
-            }
-        }
-        if (form) {
-            form.setAttribute('hx-post', isBatch ? '/api/scan/batch' : '/api/scan');
-        }
-        if (singleBtn && batchBtn) {
-            if (isBatch) {
-                batchBtn.classList.add('active');
-                batchBtn.style.backgroundColor = 'var(--accent-color)';
-                batchBtn.style.color = '#ffffff';
-                singleBtn.classList.remove('active');
-                singleBtn.style.backgroundColor = '';
-                singleBtn.style.color = '';
-            } else {
-                singleBtn.classList.add('active');
-                singleBtn.style.backgroundColor = 'var(--accent-color)';
-                singleBtn.style.color = '#ffffff';
-                batchBtn.classList.remove('active');
-                batchBtn.style.backgroundColor = '';
-                batchBtn.style.color = '';
-            }
-        }
-    };
-
-    window.activeEventSource = null;
-
-    window.connectSSE = function() {
-        if (window.activeEventSource) {
-            window.activeEventSource.close();
-        }
-
-        const evtSource = new EventSource('/api/stream-logs-sse');
-        window.activeEventSource = evtSource;
-
-        const badge = document.getElementById('sse-badge');
-
-        evtSource.onopen = function() {
-            if (badge) {
-                badge.style.borderColor = 'var(--success-color)';
-                badge.style.color = 'var(--success-color)';
-                badge.innerText = 'SSE CONNECTED';
-            }
-        };
-
-        evtSource.onmessage = function(e) {
-            if (!e.data || e.data.trim() === '') return;
-            const logsArea = document.getElementById('logs-area');
-            if (logsArea) {
-                logsArea.insertAdjacentHTML('beforeend', e.data);
-                logsArea.scrollTop = logsArea.scrollHeight;
-            }
-        };
-
-        evtSource.onerror = function() {
-            if (badge) {
-                badge.style.borderColor = 'var(--warning-color)';
-                badge.style.color = 'var(--warning-color)';
-                badge.innerText = 'SSE RECONNECTING...';
-            }
-        };
-    };
-
-    document.addEventListener('DOMContentLoaded', () => {
-        window.connectSSE();
-    });
-</script>
+<script src="/static/js/dashboard.js" defer></script>
 {% endblock %}

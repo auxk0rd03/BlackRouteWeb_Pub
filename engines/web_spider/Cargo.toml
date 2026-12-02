@@ -2,6 +2,7 @@
 name = "web_spider"
 version = "0.1.0"
 edition = "2021"
+publish = false
 description = "High-performance web asset parser & route extraction engine for BlackRoute-Web"
 
 [dependencies]

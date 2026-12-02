@@ -5,7 +5,6 @@ from http.server import HTTPServer, BaseHTTPRequestHandler
 import threading
 from app.core.scanner import WebScanner
 from app.core.database import get_latest_scan_findings
-from app.routes.api import export_stix, export_taxii
 
 class MockVulnerableHandler(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -82,13 +81,26 @@ class TestPipelineE2E(unittest.IsolatedAsyncioTestCase):
         cls._tmp_env = tempfile.TemporaryDirectory(prefix="br_test_e2e_")
         tmp_root = Path(cls._tmp_env.name)
         cls._orig_db = settings.DB_PATH
+        cls._orig_archive_db = settings.ARCHIVE_DB_PATH
         cls._orig_out = settings.OUTPUT_DIR
         cls._orig_static = settings.STATIC_DIR
+        cls._orig_reports = settings.REPORTS_DIR
+        cls._orig_audit = settings.AUDIT_DIR
+        cls._orig_cache = os.environ.get("BLACKROUTE_CACHE_DIR")
+        cls._orig_env_archive = os.environ.get("BLACKROUTE_ARCHIVE_DB_PATH")
         settings.DB_PATH = tmp_root / "test_blackroute_e2e.db"
+        settings.ARCHIVE_DB_PATH = tmp_root / "data" / "test_archive_e2e.db"
         settings.OUTPUT_DIR = tmp_root / "Output"
         settings.STATIC_DIR = tmp_root / "static"
+        settings.REPORTS_DIR = tmp_root / "reports"
+        settings.AUDIT_DIR = tmp_root / "audit"
+        os.environ["BLACKROUTE_CACHE_DIR"] = str(tmp_root / "enclave")
+        os.environ["BLACKROUTE_ARCHIVE_DB_PATH"] = str(settings.ARCHIVE_DB_PATH)
+        os.makedirs(settings.ARCHIVE_DB_PATH.parent, exist_ok=True)
         os.makedirs(settings.OUTPUT_DIR, exist_ok=True)
         os.makedirs(settings.STATIC_DIR, exist_ok=True)
+        os.makedirs(settings.REPORTS_DIR, exist_ok=True)
+        os.makedirs(settings.AUDIT_DIR, exist_ok=True)
         init_db()
         cls.server = HTTPServer(("127.0.0.1", 18888), MockVulnerableHandler)
         cls.server_thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
@@ -100,9 +112,32 @@ class TestPipelineE2E(unittest.IsolatedAsyncioTestCase):
         cls.server.shutdown()
         cls.server.server_close()
         settings.DB_PATH = cls._orig_db
+        settings.ARCHIVE_DB_PATH = cls._orig_archive_db
         settings.OUTPUT_DIR = cls._orig_out
         settings.STATIC_DIR = cls._orig_static
+        settings.REPORTS_DIR = cls._orig_reports
+        settings.AUDIT_DIR = cls._orig_audit
+        if cls._orig_cache is None:
+            os.environ.pop("BLACKROUTE_CACHE_DIR", None)
+        else:
+            os.environ["BLACKROUTE_CACHE_DIR"] = cls._orig_cache
+        if cls._orig_env_archive is None:
+            os.environ.pop("BLACKROUTE_ARCHIVE_DB_PATH", None)
+        else:
+            os.environ["BLACKROUTE_ARCHIVE_DB_PATH"] = cls._orig_env_archive
         cls._tmp_env.cleanup()
+
+    def _auth_client(self, role: str = "admin"):
+        import secrets
+        from fastapi.testclient import TestClient
+        from blackroute_web import app
+        from app.core.auth import SESSION_COOKIE_NAME, create_session, create_user
+        uname = f"e2e_{role}_{secrets.token_hex(4)}"
+        uid = create_user(uname, "Str0ngE2EPass!23", role=role)
+        raw_tok, csrf_tok = create_session(uid, uname, role, source_ip="127.0.0.1")
+        client = TestClient(app)
+        client.cookies.set(SESSION_COOKIE_NAME, raw_tok)
+        return client, csrf_tok
 
     async def test_full_web_scan_pipeline(self):
         target = "http://127.0.0.1:18888"
@@ -135,18 +170,18 @@ class TestPipelineE2E(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(db_findings), len(scanner.findings))
         self.assertTrue(all("curl" in f.get("curl_command", "") for f in db_findings), "Every finding must include a cURL PoC")
 
-        # Verify STIX 2.1 export
-        stix_resp = await export_stix()
+        # Verify STIX 2.1 export via authenticated client
+        client, _ = self._auth_client("exporter")
+        stix_resp = client.get("/api/export/stix")
         self.assertEqual(stix_resp.status_code, 200)
-        import json
-        stix_data = json.loads(stix_resp.body.decode("utf-8"))
+        stix_data = stix_resp.json()
         self.assertEqual(stix_data["type"], "bundle")
         self.assertTrue(len(stix_data["objects"]) > 1)
 
         # Verify TAXII export
-        taxii_resp = await export_taxii()
+        taxii_resp = client.get("/api/export/taxii")
         self.assertEqual(taxii_resp.status_code, 200)
-        taxii_data = json.loads(taxii_resp.body.decode("utf-8"))
+        taxii_data = taxii_resp.json()
         self.assertIn("objects", taxii_data)
 
     async def test_stealth_mode_suppression(self):
@@ -172,8 +207,6 @@ class TestPipelineE2E(unittest.IsolatedAsyncioTestCase):
 
     async def test_decoupled_scan_and_on_demand_reporting(self):
         """Verify that scan completes without PDF when generate_pdf=False, and report can be compiled on-demand."""
-        from app.routes.api import generate_report_for_scan
-        import json
         target = "http://127.0.0.1:18888"
         decoupled_scanner = WebScanner(
             target_url=target,
@@ -191,12 +224,17 @@ class TestPipelineE2E(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(scan)
         self.assertEqual(scan["report_file"], "", "Report file should be empty during decoupled scan")
 
-        # Compile report on-demand via API handler
-        res = await generate_report_for_scan(scan["id"])
-        data = json.loads(res.body.decode())
+        # Compile report on-demand via authenticated API handler + CSRF and fetch via /api/reports/
+        client, csrf = self._auth_client("admin")
+        res = client.post(f"/api/scans/{scan['id']}/report", headers={"X-CSRF-Token": csrf})
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
         self.assertEqual(data["status"], "success")
         self.assertTrue(data["report_file"].endswith(".pdf"))
-        self.assertIn("/static/", data["download_url"])
+        self.assertIn("/api/reports/", data["download_url"])
+        dl_resp = client.get(data["download_url"])
+        self.assertEqual(dl_resp.status_code, 200)
+        self.assertTrue(dl_resp.content.startswith(b"%PDF"))
 
     async def test_multi_target_batch_pipeline_and_zip_export(self):
         """Verify batch pipeline generates Output/Targ001..Targ00N with .md and .pdf reports and exports ZIP archive."""
@@ -205,7 +243,6 @@ class TestPipelineE2E(unittest.IsolatedAsyncioTestCase):
         from app.core.security import parse_src_list
         from app.core.scanner import run_batch_scan_pipeline
         from app.core.config import settings
-        from app.routes.api import export_batch_zip
 
         raw_csv = "http://127.0.0.1:18888,http://127.0.0.1:18888/dashboard"
         targets = parse_src_list(raw_csv)
@@ -233,11 +270,12 @@ class TestPipelineE2E(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(pdf_files), 1, f"Targ00{idx} must contain 1 VIDS .pdf report, got {files}")
 
         # Verify ZIP Archive Compilation & Export Endpoint
-        zip_resp = await export_batch_zip()
+        client, _ = self._auth_client("exporter")
+        zip_resp = client.get("/api/export/batch-zip")
         self.assertEqual(zip_resp.status_code, 200)
         self.assertEqual(zip_resp.headers.get("content-type"), "application/zip")
 
-        with zipfile.ZipFile(io.BytesIO(zip_resp.body), "r") as zf:
+        with zipfile.ZipFile(io.BytesIO(zip_resp.content), "r") as zf:
             names = zf.namelist()
             self.assertTrue(any(n.startswith("Output/Targ001/blackroute_triage_scan_") and n.endswith(".md") for n in names))
             self.assertTrue(any(n.startswith("Output/Targ001/BlackRoute_Web_Report_") and n.endswith(".pdf") for n in names))

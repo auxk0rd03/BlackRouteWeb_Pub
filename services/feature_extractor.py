@@ -47,6 +47,16 @@ import zstandard as zstd
 
 from app.core.auditor_secrets import calculate_shannon_entropy
 from app.core.config import settings
+from app.core.http_client import create_safe_async_client, safe_request
+from app.core.security import (
+    decrypt_sensitive_blob,
+    decrypt_sensitive_field,
+    encrypt_sensitive_blob,
+    encrypt_sensitive_field,
+    harden_sqlite_file_permissions,
+    redact_secrets,
+    redact_url_secrets,
+)
 
 ZSTD_COMPRESSOR = zstd.ZstdCompressor(level=3)
 ZSTD_DECOMPRESSOR = zstd.ZstdDecompressor()
@@ -228,6 +238,7 @@ class BaselineProfiler:
         headers: Optional[Dict[str, str]] = None,
         client: Optional[httpx.AsyncClient] = None,
         timeout: float = 6.0,
+        allow_local_staging: bool = False,
     ) -> Dict[str, Any]:
         """Send 3 benign requests (root + 2 random non-existent paths) to compute baseline metrics."""
         parsed = urllib.parse.urlparse(target_root_url)
@@ -247,13 +258,22 @@ class BaselineProfiler:
         waf_vendor: str = "NONE"
 
         owns_client = client is None
-        active_client = client or httpx.AsyncClient(headers=req_headers, verify=False, follow_redirects=True, timeout=timeout)
+        active_client = client or create_safe_async_client(
+            headers=req_headers,
+            timeout=timeout,
+            allow_local_staging=allow_local_staging,
+        )
 
         try:
             for idx, probe_url in enumerate([root_url, rand_1, rand_2]):
                 t0 = time.perf_counter()
                 try:
-                    resp = await active_client.get(probe_url)
+                    resp = await safe_request(
+                        active_client,
+                        "GET",
+                        probe_url,
+                        allow_local_staging=allow_local_staging,
+                    )
                     elapsed_ms = (time.perf_counter() - t0) * 1000.0
                     latencies_ms.append(elapsed_ms)
                     resp_headers_dict = dict(resp.headers)
@@ -616,10 +636,10 @@ _AUTH_HDR_RE = re.compile(r"(?im)^(authorization\s*:\s*)(.+)$")
 
 
 def sanitize_teacher_snippet(raw_text: str, max_bytes: int = 1536) -> str:
-    """Scrub client IPs, emails, cookies, and Authorization tokens from a 1.5KB snippet for Gemini Teacher API."""
+    """Scrub client IPs, emails, cookies, credentials, and Authorization tokens from a 1.5KB snippet."""
     if not raw_text:
         return "[EMPTY_SNIPPET]"
-    s = str(raw_text)
+    s = redact_secrets(str(raw_text))
     s = _COOKIE_HDR_RE.sub(r"\1[REDACTED_COOKIE]", s)
     s = _AUTH_HDR_RE.sub(r"\1[REDACTED_AUTH]", s)
     # Preserve 169.254.169.254 cloud metadata IP for SSRF teacher grading, redact other IPs
@@ -1051,26 +1071,32 @@ def extract_finding_features(
     ):
         hot_row["needs_human_review"] = 1
 
-    # Cold Table Evidence Construction
-    stealth_curl = StealthCurlBuilder.build(
-        endpoint=endpoint,
-        method=method_str,
-        parameter=param_name,
-        payload=payload_raw,
-        existing_curl=finding.get("curl_command"),
+    # Cold Table Evidence Construction (redacted before persistence; encrypted at rest on DB insert)
+    safe_endpoint = redact_url_secrets(endpoint)
+    safe_payload = redact_secrets(payload_raw)
+    stealth_curl = redact_secrets(
+        StealthCurlBuilder.build(
+            endpoint=safe_endpoint,
+            method=method_str,
+            parameter=param_name,
+            payload=safe_payload,
+            existing_curl=finding.get("curl_command"),
+        )
     )
 
+    safe_baseline_body = redact_secrets(baseline_body[:1024])
+    safe_mutated_body = redact_secrets(mutated_body[:2048])
     exchange_payload = {
-        "baseline_req": f"GET {norm_path} HTTP/1.1\r\nHost: {host_str}\r\n",
-        "baseline_resp": f"HTTP/1.1 {baseline_status_code} OK\r\nContent-Length: {baseline_bytes}\r\n\r\n{baseline_body[:1024]}",
-        "mutated_req": f"{method_str} {norm_path} HTTP/1.1\r\nHost: {host_str}\r\nX-Param: {param_name}\r\n\r\n{payload_raw[:512]}",
-        "mutated_resp_snippet": f"HTTP/1.1 {http_status_code}\r\nContent-Type: {ct_header}\r\n\r\n{mutated_body[:2048]}",
+        "baseline_req": f"GET {redact_url_secrets(norm_path)} HTTP/1.1\r\nHost: {host_str}\r\n",
+        "baseline_resp": f"HTTP/1.1 {baseline_status_code} OK\r\nContent-Length: {baseline_bytes}\r\n\r\n{safe_baseline_body}",
+        "mutated_req": f"{method_str} {redact_url_secrets(norm_path)} HTTP/1.1\r\nHost: {host_str}\r\nX-Param: {param_name}\r\n\r\n{safe_payload[:512]}",
+        "mutated_resp_snippet": f"HTTP/1.1 {http_status_code}\r\nContent-Type: {ct_header}\r\n\r\n{safe_mutated_body}",
     }
     zstd_blob = ZSTD_COMPRESSOR.compress(json.dumps(exchange_payload).encode("utf-8"))
 
     raw_snippet = (
-        f"[{rule_id}] {finding.get('title', '')} | Endpoint: {norm_path} | Param: {param_name} | "
-        f"Status: {http_status_code} | Evidence: {mutated_body}"
+        f"[{rule_id}] {finding.get('title', '')} | Endpoint: {redact_url_secrets(norm_path)} | Param: {param_name} | "
+        f"Status: {http_status_code} | Evidence: {safe_mutated_body}"
     )
     sanitized_snippet = sanitize_teacher_snippet(raw_snippet, max_bytes=1536)
 
@@ -1081,8 +1107,8 @@ def extract_finding_features(
         "id": f"vulnerability--{uuid.uuid5(uuid.NAMESPACE_URL, finding_id)}",
         "created": now_iso,
         "modified": now_iso,
-        "name": f"[{rule_id}] CWE-{cwe_id} on {norm_path}",
-        "description": str(finding.get("description") or finding.get("title") or rule_id),
+        "name": f"[{rule_id}] CWE-{cwe_id} on {redact_url_secrets(norm_path)}",
+        "description": redact_secrets(str(finding.get("description") or finding.get("title") or rule_id)),
         "external_references": [
             {"source_name": "cwe", "external_id": f"CWE-{cwe_id}"},
             {"source_name": "blackroute-archive", "external_id": finding_id},
@@ -1091,16 +1117,16 @@ def extract_finding_features(
 
     cold_row: Dict[str, Any] = {
         "finding_id": finding_id,
-        "target_endpoint_raw": endpoint,
+        "target_endpoint_raw": safe_endpoint,
         "vulnerable_parameter": param_name,
-        "injected_payload_raw": payload_raw,
+        "injected_payload_raw": safe_payload,
         "stealth_curl_command": stealth_curl,
         "zstd_Http_exchange": zstd_blob,
         "request_raw_zstd": ZSTD_COMPRESSOR.compress(exchange_payload["mutated_req"].encode("utf-8")),
         "response_raw_zstd": ZSTD_COMPRESSOR.compress(exchange_payload["mutated_resp_snippet"].encode("utf-8")),
-        "reflection_snippet_raw": mutated_body[:512],
+        "reflection_snippet_raw": safe_mutated_body[:512],
         "sanitized_snippet_teacher": sanitized_snippet,
-        "teacher_reasoning": finding.get("teacher_reasoning") or finding.get("description") or None,
+        "teacher_reasoning": redact_secrets(str(finding.get("teacher_reasoning") or finding.get("description") or "")) or None,
         "stix_bundle_json": json.dumps(stix_obj),
     }
 
@@ -1176,6 +1202,39 @@ def upsert_scan_session(conn: sqlite3.Connection, session_meta: Dict[str, Any]) 
             session_meta.get("raw_sarif_path"),
         ),
     )
+
+
+def _encrypt_cold_tuple(c: Dict[str, Any]) -> tuple:
+    """Redact and AES-256-GCM encrypt cold evidence fields/blobs before SQLite persistence."""
+    zstd_exch = c.get("zstd_Http_exchange") or c.get("response_raw_zstd") or b""
+    req_zstd = c.get("request_raw_zstd") or zstd_exch
+    resp_zstd = c.get("response_raw_zstd") or zstd_exch
+    return (
+        c["finding_id"],
+        encrypt_sensitive_field(redact_url_secrets(str(c.get("target_endpoint_raw") or ""))),
+        c.get("vulnerable_parameter"),
+        encrypt_sensitive_field(redact_secrets(str(c.get("injected_payload_raw") or ""))) if c.get("injected_payload_raw") is not None else None,
+        encrypt_sensitive_field(redact_secrets(str(c.get("stealth_curl_command") or ""))),
+        sqlite3.Binary(encrypt_sensitive_blob(zstd_exch)),
+        sqlite3.Binary(encrypt_sensitive_blob(req_zstd)),
+        sqlite3.Binary(encrypt_sensitive_blob(resp_zstd)),
+        encrypt_sensitive_field(redact_secrets(str(c.get("reflection_snippet_raw") or ""))),
+        c["sanitized_snippet_teacher"],
+        redact_secrets(str(c.get("teacher_reasoning"))) if c.get("teacher_reasoning") is not None else None,
+        c.get("stix_bundle_json"),
+    )
+
+
+def decrypt_cold_evidence_row(row: Dict[str, Any]) -> Dict[str, Any]:
+    """Decrypt AES-256-GCM cold evidence fields/blobs for authorized readers."""
+    out = dict(row)
+    for text_col in ("target_endpoint_raw", "injected_payload_raw", "stealth_curl_command", "reflection_snippet_raw"):
+        if text_col in out and out[text_col] is not None:
+            out[text_col] = decrypt_sensitive_field(str(out[text_col]))
+    for blob_col in ("zstd_Http_exchange", "request_raw_zstd", "response_raw_zstd"):
+        if blob_col in out and out[blob_col]:
+            out[blob_col] = decrypt_sensitive_blob(bytes(out[blob_col]))
+    return out
 
 
 def upsert_finding_pair(
@@ -1272,9 +1331,6 @@ def upsert_finding_pair(
         ),
     )
 
-    zstd_exch = cold.get("zstd_Http_exchange") or cold.get("response_raw_zstd") or b""
-    req_zstd = cold.get("request_raw_zstd") or zstd_exch
-    resp_zstd = cold.get("response_raw_zstd") or zstd_exch
     conn.execute(
         """
         INSERT OR REPLACE INTO findings_evidence_cold (
@@ -1284,20 +1340,7 @@ def upsert_finding_pair(
             sanitized_snippet_teacher, teacher_reasoning, stix_bundle_json
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (
-            cold["finding_id"],
-            cold["target_endpoint_raw"],
-            cold.get("vulnerable_parameter"),
-            cold.get("injected_payload_raw"),
-            cold["stealth_curl_command"],
-            sqlite3.Binary(zstd_exch),
-            sqlite3.Binary(req_zstd),
-            sqlite3.Binary(resp_zstd),
-            cold.get("reflection_snippet_raw", ""),
-            cold["sanitized_snippet_teacher"],
-            cold.get("teacher_reasoning"),
-            cold.get("stix_bundle_json"),
-        ),
+        _encrypt_cold_tuple(cold),
     )
 
     if vec_blob is not None:
@@ -1531,23 +1574,7 @@ class AsyncSQLiteArchiver:
                     hot_params,
                 )
 
-                cold_params = [
-                    (
-                        c["finding_id"],
-                        c["target_endpoint_raw"],
-                        c.get("vulnerable_parameter"),
-                        c.get("injected_payload_raw"),
-                        c["stealth_curl_command"],
-                        sqlite3.Binary(c.get("zstd_Http_exchange") or b""),
-                        sqlite3.Binary(c.get("request_raw_zstd") or c.get("zstd_Http_exchange") or b""),
-                        sqlite3.Binary(c.get("response_raw_zstd") or c.get("zstd_Http_exchange") or b""),
-                        c.get("reflection_snippet_raw", ""),
-                        c["sanitized_snippet_teacher"],
-                        c.get("teacher_reasoning"),
-                        c.get("stix_bundle_json"),
-                    )
-                    for _, c, _ in batch
-                ]
+                cold_params = [_encrypt_cold_tuple(c) for _, c, _ in batch]
 
                 conn.executemany(
                     """
@@ -1580,6 +1607,7 @@ class AsyncSQLiteArchiver:
                 raise
             finally:
                 conn.close()
+            harden_sqlite_file_permissions(self.db_path)
 
         return total_flushed
 

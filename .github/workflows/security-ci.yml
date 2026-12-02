@@ -1,0 +1,117 @@
+name: Security & Compliance CI Gates
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  python-tests-and-sast:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install hash-verified dependencies
+        run: |
+          python -m pip install --require-hashes --no-deps -r requirements.lock
+          python -m pip install bandit pip-audit
+      - name: Run Python unit and security tests
+        run: python -m unittest discover -s tests -v
+      - name: Run Bandit SAST
+        run: bandit -r app routes services scripts blackroute_web.py -ll -ii
+      - name: Run pip-audit dependency vulnerability scan
+        run: pip-audit -r requirements.lock --require-hashes
+
+  rust-checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.85.1
+        with:
+          components: clippy
+      - name: Rust tests & clippy
+        working-directory: engines/web_spider
+        run: |
+          cargo test --locked
+          cargo clippy --locked --all-targets -- -D warnings
+      - name: Install and run cargo-audit and cargo-deny
+        working-directory: engines/web_spider
+        run: |
+          cargo install --locked cargo-audit cargo-deny
+          cargo audit
+          cargo deny check
+
+  go-checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24.1"
+      - name: Go test & vet
+        working-directory: engines/surface_graph
+        run: |
+          go test -v ./...
+          go vet ./...
+      - name: Run govulncheck and gosec
+        working-directory: engines/surface_graph
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          go install github.com/securego/gosec/v2/cmd/gosec@latest
+          govulncheck ./...
+          gosec ./...
+
+  shell-and-secrets:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: ShellCheck across all shell scripts
+        run: |
+          sudo apt-get update && sudo apt-get install -y shellcheck
+          shellcheck dev.sh launcher.sh scripts/*.sh
+      - name: Secret scanning (Gitleaks)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  container-and-sbom-verification:
+    runs-on: ubuntu-24.04
+    needs: [python-tests-and-sast, rust-checks, go-checks]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify SBOM integrity & signatures
+        run: |
+          python -m pip install --require-hashes --no-deps -r requirements.lock
+          python scripts/generate_sbom.py --verify
+      - name: Build container image
+        run: docker build -t blackroute-web:ci .
+      - name: Container startup, DB init, and auth/health smoke test
+        run: |
+          docker run --rm --entrypoint python blackroute-web:ci -c "
+          import blackroute_web
+          from fastapi.testclient import TestClient
+          blackroute_web.init_db()
+          c = TestClient(blackroute_web.app)
+          assert c.get('/api/health').status_code == 200
+          assert c.get('/api/status').status_code == 401
+          print('Container smoke test OK')
+          "
+      - name: Trivy container image vulnerability scan
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: "blackroute-web:ci"
+          format: "table"
+          exit-code: "1"
+          ignore-unfixed: true
+          severity: "CRITICAL,HIGH"

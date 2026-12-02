@@ -2,513 +2,986 @@
   "spdxVersion": "SPDX-2.3",
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
-  "name": "BlackRoute-Web-Linux_VersionPopOS-CISA-SBOM",
-  "documentNamespace": "https://cybernest.labs/spdx/BlackRoute-Web-Linux_VersionPopOS/92a113eb-6042-5eef-9cab-8d2cc72c73a5",
+  "name": "BlackRoute-Web-SBOM",
+  "documentNamespace": "https://cybernest.internal/spdx/BlackRoute-Web/146778b0-bd35-5416-905e-6efca2d01c3f",
   "creationInfo": {
-    "created": "2026-10-30T22:49:00Z",
+    "created": "2026-12-02T12:31:40Z",
     "creators": [
-      "Organization: CyberNest Holdings LLC (CyberNest Labs Department)",
-      "Person: William Ray Moore (President and Chief Architect)",
-      "Person: James Dwayne Jarrell (Chief Executive Officer)",
-      "Tool: NestSBOM-RPGS-1.0.0"
+      "Tool: BlackRoute-Web-generate_sbom-2.0.0"
     ],
     "licenseListVersion": "3.22"
   },
   "packages": [
     {
-      "name": "BlackRoute-Web-Linux_VersionPopOS",
+      "name": "BlackRoute-Web",
       "SPDXID": "SPDXRef-RootApplication",
       "versionInfo": "1.0.0",
-      "supplier": "Organization: CyberNest Holdings LLC (CyberNest Labs Department)",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
-      "licenseConcluded": "LicenseRef-CyberNest-Proprietary",
-      "licenseDeclared": "LicenseRef-CyberNest-Proprietary",
-      "copyrightText": "Copyright (c) 2026 CyberNest Holdings LLC. All Rights Reserved.",
       "externalRefs": [
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:generic/cybernest/BlackRoute-Web-Linux_VersionPopOS@1.0.0"
-        },
-        {
-          "referenceCategory": "SECURITY",
-          "referenceType": "cpe23Type",
-          "referenceLocator": "cpe:2.3:a:cybernest:BlackRoute-Web-Linux_VersionPopOS:1.0.0:*:*:*:*:*:*:*"
+          "referenceLocator": "pkg:generic/cybernest/BlackRoute-Web@1.0.0"
         }
       ]
     },
     {
-      "name": "web_spider",
+      "name": "aho-corasick",
       "SPDXID": "SPDXRef-Package-0001",
-      "versionInfo": "0.1.0",
-      "supplier": "Organization: CyberNest Holdings LLC (CyberNest Labs Department)",
+      "versionInfo": "1.1.5",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
-      "checksums": [
-        {
-          "algorithm": "SHA256",
-          "checksumValue": "930668747bfc045940a5a9aa92e407a46be89dd6b0a4d1b6da5a2cad6901da32"
-        }
-      ],
-      "licenseConcluded": "LicenseRef-CyberNest-Proprietary",
-      "licenseDeclared": "LicenseRef-CyberNest-Proprietary",
-      "copyrightText": "NOASSERTION",
       "externalRefs": [
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:cargo/web_spider@0.1.0"
-        },
+          "referenceLocator": "pkg:cargo/aho-corasick@1.1.5"
+        }
+      ],
+      "checksums": [
         {
-          "referenceCategory": "SECURITY",
-          "referenceType": "cpe23Type",
-          "referenceLocator": "cpe:2.3:a:cybernest:web_spider:0.1.0:*:*:*:*:*:*:*"
+          "algorithm": "SHA256",
+          "checksumValue": "c982642fa9e8606056828ee9a8505737230110bb1099153c79efe865c59d12ba"
+        }
+      ]
+    },
+    {
+      "name": "itoa",
+      "SPDXID": "SPDXRef-Package-0002",
+      "versionInfo": "1.0.18",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:cargo/itoa@1.0.18"
+        }
+      ],
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
+        }
+      ]
+    },
+    {
+      "name": "memchr",
+      "SPDXID": "SPDXRef-Package-0003",
+      "versionInfo": "2.8.3",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:cargo/memchr@2.8.3"
+        }
+      ],
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+        }
+      ]
+    },
+    {
+      "name": "proc-macro2",
+      "SPDXID": "SPDXRef-Package-0004",
+      "versionInfo": "1.0.107",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:cargo/proc-macro2@1.0.107"
+        }
+      ],
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
+        }
+      ]
+    },
+    {
+      "name": "quote",
+      "SPDXID": "SPDXRef-Package-0005",
+      "versionInfo": "1.0.47",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:cargo/quote@1.0.47"
+        }
+      ],
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
         }
       ]
     },
     {
       "name": "regex",
-      "SPDXID": "SPDXRef-Package-0002",
-      "versionInfo": "1",
-      "supplier": "Organization: Crates.io / Rust Ecosystem",
+      "SPDXID": "SPDXRef-Package-0006",
+      "versionInfo": "1.13.1",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
-      "checksums": [
-        {
-          "algorithm": "SHA256",
-          "checksumValue": "930668747bfc045940a5a9aa92e407a46be89dd6b0a4d1b6da5a2cad6901da32"
-        }
-      ],
-      "licenseConcluded": "MIT OR Apache-2.0",
-      "licenseDeclared": "MIT OR Apache-2.0",
-      "copyrightText": "NOASSERTION",
       "externalRefs": [
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:cargo/regex@1"
-        },
+          "referenceLocator": "pkg:cargo/regex@1.13.1"
+        }
+      ],
+      "checksums": [
         {
-          "referenceCategory": "SECURITY",
-          "referenceType": "cpe23Type",
-          "referenceLocator": "cpe:2.3:a:rust-lang:regex:1:*:*:*:*:*:*:*"
+          "algorithm": "SHA256",
+          "checksumValue": "f020237b6c8eed93db2e2cb53c00c60a8e1bc73da7d073199a1180401450218d"
+        }
+      ]
+    },
+    {
+      "name": "regex-automata",
+      "SPDXID": "SPDXRef-Package-0007",
+      "versionInfo": "0.4.18",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:cargo/regex-automata@0.4.18"
+        }
+      ],
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "ad8553b9b26413251cbf30e620595c7a41b3887f03da04579c0e6b0d6a06b4b2"
+        }
+      ]
+    },
+    {
+      "name": "regex-syntax",
+      "SPDXID": "SPDXRef-Package-0008",
+      "versionInfo": "0.8.11",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:cargo/regex-syntax@0.8.11"
+        }
+      ],
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
         }
       ]
     },
     {
       "name": "serde",
-      "SPDXID": "SPDXRef-Package-0003",
-      "versionInfo": "1.0",
-      "supplier": "Organization: Crates.io / Rust Ecosystem",
+      "SPDXID": "SPDXRef-Package-0009",
+      "versionInfo": "1.0.229",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
-      "checksums": [
-        {
-          "algorithm": "SHA256",
-          "checksumValue": "930668747bfc045940a5a9aa92e407a46be89dd6b0a4d1b6da5a2cad6901da32"
-        }
-      ],
-      "licenseConcluded": "MIT OR Apache-2.0",
-      "licenseDeclared": "MIT OR Apache-2.0",
-      "copyrightText": "NOASSERTION",
       "externalRefs": [
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:cargo/serde@1.0"
-        },
+          "referenceLocator": "pkg:cargo/serde@1.0.229"
+        }
+      ],
+      "checksums": [
         {
-          "referenceCategory": "SECURITY",
-          "referenceType": "cpe23Type",
-          "referenceLocator": "cpe:2.3:a:rust-lang:serde:1.0:*:*:*:*:*:*:*"
+          "algorithm": "SHA256",
+          "checksumValue": "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
+        }
+      ]
+    },
+    {
+      "name": "serde_core",
+      "SPDXID": "SPDXRef-Package-0010",
+      "versionInfo": "1.0.229",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:cargo/serde_core@1.0.229"
+        }
+      ],
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48"
+        }
+      ]
+    },
+    {
+      "name": "serde_derive",
+      "SPDXID": "SPDXRef-Package-0011",
+      "versionInfo": "1.0.229",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:cargo/serde_derive@1.0.229"
+        }
+      ],
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
         }
       ]
     },
     {
       "name": "serde_json",
-      "SPDXID": "SPDXRef-Package-0004",
-      "versionInfo": "1.0",
-      "supplier": "Organization: Crates.io / Rust Ecosystem",
+      "SPDXID": "SPDXRef-Package-0012",
+      "versionInfo": "1.0.151",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
-      "checksums": [
-        {
-          "algorithm": "SHA256",
-          "checksumValue": "930668747bfc045940a5a9aa92e407a46be89dd6b0a4d1b6da5a2cad6901da32"
-        }
-      ],
-      "licenseConcluded": "MIT OR Apache-2.0",
-      "licenseDeclared": "MIT OR Apache-2.0",
-      "copyrightText": "NOASSERTION",
       "externalRefs": [
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:cargo/serde_json@1.0"
-        },
+          "referenceLocator": "pkg:cargo/serde_json@1.0.151"
+        }
+      ],
+      "checksums": [
         {
-          "referenceCategory": "SECURITY",
-          "referenceType": "cpe23Type",
-          "referenceLocator": "cpe:2.3:a:rust-lang:serde_json:1.0:*:*:*:*:*:*:*"
+          "algorithm": "SHA256",
+          "checksumValue": "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
+        }
+      ]
+    },
+    {
+      "name": "syn",
+      "SPDXID": "SPDXRef-Package-0013",
+      "versionInfo": "3.0.3",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:cargo/syn@3.0.3"
+        }
+      ],
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "53e9bae58849f64dfa4f5d5ae372c8341f7305f82a3868709269343628b659a3"
+        }
+      ]
+    },
+    {
+      "name": "unicode-ident",
+      "SPDXID": "SPDXRef-Package-0014",
+      "versionInfo": "1.0.24",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:cargo/unicode-ident@1.0.24"
+        }
+      ],
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "e6e4313cd5fcd3dad5cafa179702e2b244f760991f45397d14d4ebf38247da75"
+        }
+      ]
+    },
+    {
+      "name": "web_spider",
+      "SPDXID": "SPDXRef-Package-0015",
+      "versionInfo": "0.1.0",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:cargo/web_spider@0.1.0"
+        }
+      ]
+    },
+    {
+      "name": "zmij",
+      "SPDXID": "SPDXRef-Package-0016",
+      "versionInfo": "1.0.23",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:cargo/zmij@1.0.23"
+        }
+      ],
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
         }
       ]
     },
     {
       "name": "surface_graph",
-      "SPDXID": "SPDXRef-Package-0005",
-      "versionInfo": "1.0.0",
-      "supplier": "Organization: CyberNest Holdings LLC (CyberNest Labs Department)",
+      "SPDXID": "SPDXRef-Package-0017",
+      "versionInfo": "go-1.21",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:golang/surface_graph@go-1.21"
+        }
+      ],
       "checksums": [
         {
           "algorithm": "SHA256",
           "checksumValue": "1bd9a78a2675815e5596dd1a0acfdd47516f6ddfa6f89ddf8cd53a115ef474af"
         }
-      ],
-      "licenseConcluded": "LicenseRef-CyberNest-Proprietary",
-      "licenseDeclared": "LicenseRef-CyberNest-Proprietary",
-      "copyrightText": "NOASSERTION",
-      "externalRefs": [
-        {
-          "referenceCategory": "PACKAGE-MANAGER",
-          "referenceType": "purl",
-          "referenceLocator": "pkg:golang/surface_graph@1.0.0"
-        },
-        {
-          "referenceCategory": "SECURITY",
-          "referenceType": "cpe23Type",
-          "referenceLocator": "cpe:2.3:a:cybernest:surface_graph:1.0.0:*:*:*:*:*:*:*"
-        }
-      ]
-    },
-    {
-      "name": "fastapi",
-      "SPDXID": "SPDXRef-Package-0006",
-      "versionInfo": "0.100.0",
-      "supplier": "Organization: PyPI / Python Packaging Authority",
-      "downloadLocation": "NOASSERTION",
-      "filesAnalyzed": false,
-      "checksums": [
-        {
-          "algorithm": "SHA256",
-          "checksumValue": "1a6f0deae2f1986148ce881b870476084cb64fae40438c45ea01330b294ffdc7"
-        }
-      ],
-      "licenseConcluded": "MIT OR BSD-3-Clause",
-      "licenseDeclared": "MIT OR BSD-3-Clause",
-      "copyrightText": "NOASSERTION",
-      "externalRefs": [
-        {
-          "referenceCategory": "PACKAGE-MANAGER",
-          "referenceType": "purl",
-          "referenceLocator": "pkg:pypi/fastapi@0.100.0"
-        },
-        {
-          "referenceCategory": "SECURITY",
-          "referenceType": "cpe23Type",
-          "referenceLocator": "cpe:2.3:a:pypi:fastapi:0.100.0:*:*:*:*:*:*:*"
-        }
-      ]
-    },
-    {
-      "name": "uvicorn",
-      "SPDXID": "SPDXRef-Package-0007",
-      "versionInfo": "latest",
-      "supplier": "Organization: PyPI / Python Packaging Authority",
-      "downloadLocation": "NOASSERTION",
-      "filesAnalyzed": false,
-      "checksums": [
-        {
-          "algorithm": "SHA256",
-          "checksumValue": "1a6f0deae2f1986148ce881b870476084cb64fae40438c45ea01330b294ffdc7"
-        }
-      ],
-      "licenseConcluded": "MIT OR BSD-3-Clause",
-      "licenseDeclared": "MIT OR BSD-3-Clause",
-      "copyrightText": "NOASSERTION",
-      "externalRefs": [
-        {
-          "referenceCategory": "PACKAGE-MANAGER",
-          "referenceType": "purl",
-          "referenceLocator": "pkg:pypi/uvicorn@latest"
-        },
-        {
-          "referenceCategory": "SECURITY",
-          "referenceType": "cpe23Type",
-          "referenceLocator": "cpe:2.3:a:pypi:uvicorn:latest:*:*:*:*:*:*:*"
-        }
-      ]
-    },
-    {
-      "name": "jinja2",
-      "SPDXID": "SPDXRef-Package-0008",
-      "versionInfo": "latest",
-      "supplier": "Organization: PyPI / Python Packaging Authority",
-      "downloadLocation": "NOASSERTION",
-      "filesAnalyzed": false,
-      "checksums": [
-        {
-          "algorithm": "SHA256",
-          "checksumValue": "1a6f0deae2f1986148ce881b870476084cb64fae40438c45ea01330b294ffdc7"
-        }
-      ],
-      "licenseConcluded": "MIT OR BSD-3-Clause",
-      "licenseDeclared": "MIT OR BSD-3-Clause",
-      "copyrightText": "NOASSERTION",
-      "externalRefs": [
-        {
-          "referenceCategory": "PACKAGE-MANAGER",
-          "referenceType": "purl",
-          "referenceLocator": "pkg:pypi/jinja2@latest"
-        },
-        {
-          "referenceCategory": "SECURITY",
-          "referenceType": "cpe23Type",
-          "referenceLocator": "cpe:2.3:a:pypi:jinja2:latest:*:*:*:*:*:*:*"
-        }
       ]
     },
     {
       "name": "aiofiles",
-      "SPDXID": "SPDXRef-Package-0009",
-      "versionInfo": "latest",
-      "supplier": "Organization: PyPI / Python Packaging Authority",
+      "SPDXID": "SPDXRef-Package-0018",
+      "versionInfo": "25.1.0",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
-      "checksums": [
-        {
-          "algorithm": "SHA256",
-          "checksumValue": "1a6f0deae2f1986148ce881b870476084cb64fae40438c45ea01330b294ffdc7"
-        }
-      ],
-      "licenseConcluded": "MIT OR BSD-3-Clause",
-      "licenseDeclared": "MIT OR BSD-3-Clause",
-      "copyrightText": "NOASSERTION",
       "externalRefs": [
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:pypi/aiofiles@latest"
-        },
+          "referenceLocator": "pkg:pypi/aiofiles@25.1.0"
+        }
+      ],
+      "checksums": [
         {
-          "referenceCategory": "SECURITY",
-          "referenceType": "cpe23Type",
-          "referenceLocator": "cpe:2.3:a:pypi:aiofiles:latest:*:*:*:*:*:*:*"
+          "algorithm": "SHA256",
+          "checksumValue": "a8d728f0a29de45dc521f18f07297428d56992a742f0cd2701ba86e44d23d5b2"
         }
       ]
     },
     {
-      "name": "fpdf2",
-      "SPDXID": "SPDXRef-Package-0010",
-      "versionInfo": "latest",
-      "supplier": "Organization: PyPI / Python Packaging Authority",
+      "name": "annotated-doc",
+      "SPDXID": "SPDXRef-Package-0019",
+      "versionInfo": "0.0.7",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
-      "checksums": [
-        {
-          "algorithm": "SHA256",
-          "checksumValue": "1a6f0deae2f1986148ce881b870476084cb64fae40438c45ea01330b294ffdc7"
-        }
-      ],
-      "licenseConcluded": "MIT OR BSD-3-Clause",
-      "licenseDeclared": "MIT OR BSD-3-Clause",
-      "copyrightText": "NOASSERTION",
       "externalRefs": [
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:pypi/fpdf2@latest"
-        },
+          "referenceLocator": "pkg:pypi/annotated-doc@0.0.7"
+        }
+      ],
+      "checksums": [
         {
-          "referenceCategory": "SECURITY",
-          "referenceType": "cpe23Type",
-          "referenceLocator": "cpe:2.3:a:pypi:fpdf2:latest:*:*:*:*:*:*:*"
+          "algorithm": "SHA256",
+          "checksumValue": "0a30ef8f5322a4173720ae6712dc9a5e58f5a19868f3f167b4b5778db066c2b5"
         }
       ]
     },
     {
-      "name": "pydantic",
-      "SPDXID": "SPDXRef-Package-0011",
-      "versionInfo": "2.0.0",
-      "supplier": "Organization: PyPI / Python Packaging Authority",
+      "name": "annotated-types",
+      "SPDXID": "SPDXRef-Package-0020",
+      "versionInfo": "0.8.0",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
-      "checksums": [
-        {
-          "algorithm": "SHA256",
-          "checksumValue": "1a6f0deae2f1986148ce881b870476084cb64fae40438c45ea01330b294ffdc7"
-        }
-      ],
-      "licenseConcluded": "MIT OR BSD-3-Clause",
-      "licenseDeclared": "MIT OR BSD-3-Clause",
-      "copyrightText": "NOASSERTION",
       "externalRefs": [
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:pypi/pydantic@2.0.0"
-        },
+          "referenceLocator": "pkg:pypi/annotated-types@0.8.0"
+        }
+      ],
+      "checksums": [
         {
-          "referenceCategory": "SECURITY",
-          "referenceType": "cpe23Type",
-          "referenceLocator": "cpe:2.3:a:pypi:pydantic:2.0.0:*:*:*:*:*:*:*"
+          "algorithm": "SHA256",
+          "checksumValue": "13b2beaad985e05e2d6407ee4c4f35590b11f8d693a258a561055cac8f64cab7"
         }
       ]
     },
     {
-      "name": "python-multipart",
-      "SPDXID": "SPDXRef-Package-0012",
-      "versionInfo": "latest",
-      "supplier": "Organization: PyPI / Python Packaging Authority",
+      "name": "anyio",
+      "SPDXID": "SPDXRef-Package-0021",
+      "versionInfo": "4.16.0",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
-      "checksums": [
-        {
-          "algorithm": "SHA256",
-          "checksumValue": "1a6f0deae2f1986148ce881b870476084cb64fae40438c45ea01330b294ffdc7"
-        }
-      ],
-      "licenseConcluded": "MIT OR BSD-3-Clause",
-      "licenseDeclared": "MIT OR BSD-3-Clause",
-      "copyrightText": "NOASSERTION",
       "externalRefs": [
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:pypi/python-multipart@latest"
-        },
+          "referenceLocator": "pkg:pypi/anyio@4.16.0"
+        }
+      ],
+      "checksums": [
         {
-          "referenceCategory": "SECURITY",
-          "referenceType": "cpe23Type",
-          "referenceLocator": "cpe:2.3:a:pypi:python-multipart:latest:*:*:*:*:*:*:*"
+          "algorithm": "SHA256",
+          "checksumValue": "59bb03251907983d1603d27c3087ddb1e93299ea2163adcdba37899a4fb12ffb"
         }
       ]
     },
     {
       "name": "beautifulsoup4",
-      "SPDXID": "SPDXRef-Package-0013",
-      "versionInfo": "latest",
-      "supplier": "Organization: PyPI / Python Packaging Authority",
+      "SPDXID": "SPDXRef-Package-0022",
+      "versionInfo": "4.15.0",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
-      "checksums": [
-        {
-          "algorithm": "SHA256",
-          "checksumValue": "1a6f0deae2f1986148ce881b870476084cb64fae40438c45ea01330b294ffdc7"
-        }
-      ],
-      "licenseConcluded": "MIT OR BSD-3-Clause",
-      "licenseDeclared": "MIT OR BSD-3-Clause",
-      "copyrightText": "NOASSERTION",
       "externalRefs": [
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:pypi/beautifulsoup4@latest"
-        },
+          "referenceLocator": "pkg:pypi/beautifulsoup4@4.15.0"
+        }
+      ],
+      "checksums": [
         {
-          "referenceCategory": "SECURITY",
-          "referenceType": "cpe23Type",
-          "referenceLocator": "cpe:2.3:a:pypi:beautifulsoup4:latest:*:*:*:*:*:*:*"
+          "algorithm": "SHA256",
+          "checksumValue": "288e3ca7d54b06f2ac191970bc275c1939cb46d450b255bf6718b04aa37ab4f7"
         }
       ]
     },
     {
-      "name": "httpx",
-      "SPDXID": "SPDXRef-Package-0014",
-      "versionInfo": "latest",
-      "supplier": "Organization: PyPI / Python Packaging Authority",
+      "name": "certifi",
+      "SPDXID": "SPDXRef-Package-0023",
+      "versionInfo": "2026.11.20",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
-      "checksums": [
-        {
-          "algorithm": "SHA256",
-          "checksumValue": "1a6f0deae2f1986148ce881b870476084cb64fae40438c45ea01330b294ffdc7"
-        }
-      ],
-      "licenseConcluded": "MIT OR BSD-3-Clause",
-      "licenseDeclared": "MIT OR BSD-3-Clause",
-      "copyrightText": "NOASSERTION",
       "externalRefs": [
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:pypi/httpx@latest"
-        },
+          "referenceLocator": "pkg:pypi/certifi@2026.11.20"
+        }
+      ],
+      "checksums": [
         {
-          "referenceCategory": "SECURITY",
-          "referenceType": "cpe23Type",
-          "referenceLocator": "cpe:2.3:a:pypi:httpx:latest:*:*:*:*:*:*:*"
+          "algorithm": "SHA256",
+          "checksumValue": "7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f"
         }
       ]
     },
     {
-      "name": "sse-starlette",
-      "SPDXID": "SPDXRef-Package-0015",
-      "versionInfo": "2.0.0",
-      "supplier": "Organization: PyPI / Python Packaging Authority",
+      "name": "cffi",
+      "SPDXID": "SPDXRef-Package-0024",
+      "versionInfo": "2.1.1",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
-      "checksums": [
-        {
-          "algorithm": "SHA256",
-          "checksumValue": "1a6f0deae2f1986148ce881b870476084cb64fae40438c45ea01330b294ffdc7"
-        }
-      ],
-      "licenseConcluded": "MIT OR BSD-3-Clause",
-      "licenseDeclared": "MIT OR BSD-3-Clause",
-      "copyrightText": "NOASSERTION",
       "externalRefs": [
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:pypi/sse-starlette@2.0.0"
-        },
+          "referenceLocator": "pkg:pypi/cffi@2.1.1"
+        }
+      ],
+      "checksums": [
         {
-          "referenceCategory": "SECURITY",
-          "referenceType": "cpe23Type",
-          "referenceLocator": "cpe:2.3:a:pypi:sse-starlette:2.0.0:*:*:*:*:*:*:*"
+          "algorithm": "SHA256",
+          "checksumValue": "046bfc24911b37851ee1b51aab8bffe713d89c68c6a057b09484ce9fd5f69b4e"
+        }
+      ]
+    },
+    {
+      "name": "click",
+      "SPDXID": "SPDXRef-Package-0025",
+      "versionInfo": "8.5.1",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/click@8.5.1"
+        }
+      ],
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "8bb5376d2006950386f8c6427613334a2acadc5f559cb80e638d00b4df957e37"
+        }
+      ]
+    },
+    {
+      "name": "cryptography",
+      "SPDXID": "SPDXRef-Package-0026",
+      "versionInfo": "50.0.2",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/cryptography@50.0.2"
+        }
+      ],
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "0ddc924c04591c2811ca024d62ecad4f7f6f08af8939c211438f48a16bd23602"
         }
       ]
     },
     {
       "name": "esprima",
-      "SPDXID": "SPDXRef-Package-0016",
+      "SPDXID": "SPDXRef-Package-0027",
       "versionInfo": "4.0.1",
-      "supplier": "Organization: PyPI / Python Packaging Authority",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
-      "checksums": [
-        {
-          "algorithm": "SHA256",
-          "checksumValue": "1a6f0deae2f1986148ce881b870476084cb64fae40438c45ea01330b294ffdc7"
-        }
-      ],
-      "licenseConcluded": "MIT OR BSD-3-Clause",
-      "licenseDeclared": "MIT OR BSD-3-Clause",
-      "copyrightText": "NOASSERTION",
       "externalRefs": [
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
           "referenceLocator": "pkg:pypi/esprima@4.0.1"
-        },
+        }
+      ],
+      "checksums": [
         {
-          "referenceCategory": "SECURITY",
-          "referenceType": "cpe23Type",
-          "referenceLocator": "cpe:2.3:a:pypi:esprima:4.0.1:*:*:*:*:*:*:*"
+          "algorithm": "SHA256",
+          "checksumValue": "08db1a876d3c2910db9cfaeb83108193af5411fc3a3a66ebefacd390d21323ee"
+        }
+      ]
+    },
+    {
+      "name": "fastapi",
+      "SPDXID": "SPDXRef-Package-0028",
+      "versionInfo": "0.165.0",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/fastapi@0.165.0"
+        }
+      ],
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "896f48462042bb4f162147eb8fac7e858753dc1f486765709baf105d70e4fc5b"
+        }
+      ]
+    },
+    {
+      "name": "fonttools",
+      "SPDXID": "SPDXRef-Package-0029",
+      "versionInfo": "4.69.1",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/fonttools@4.69.1"
+        }
+      ],
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "017ef6361db599dd1f16c6508cc929607d690abdb66824997582819a21457b9d"
+        }
+      ]
+    },
+    {
+      "name": "fpdf2",
+      "SPDXID": "SPDXRef-Package-0030",
+      "versionInfo": "2.9.0",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/fpdf2@2.9.0"
+        }
+      ],
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "af2e7e06a5a2f9e32e24b146b56f58166142dfff45f55370ab03bfac9c8e3e21"
+        }
+      ]
+    },
+    {
+      "name": "h11",
+      "SPDXID": "SPDXRef-Package-0031",
+      "versionInfo": "0.16.0",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/h11@0.16.0"
+        }
+      ],
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "4e35b956cf45792e4caa5885e69fba00bdbc6ffafbfa020300e549b208ee5ff1"
+        }
+      ]
+    },
+    {
+      "name": "httpcore",
+      "SPDXID": "SPDXRef-Package-0032",
+      "versionInfo": "1.0.9",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/httpcore@1.0.9"
+        }
+      ],
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "2d400746a40668fc9dec9810239072b40b4484b640a8c38fd654a024c7a1bf55"
+        }
+      ]
+    },
+    {
+      "name": "httpx",
+      "SPDXID": "SPDXRef-Package-0033",
+      "versionInfo": "0.29.0",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/httpx@0.29.0"
+        }
+      ],
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "6734dcf742ced6e8018e45d3f9f7728975b6b3e1085a24f3e2c056069d858bd1"
+        }
+      ]
+    },
+    {
+      "name": "idna",
+      "SPDXID": "SPDXRef-Package-0034",
+      "versionInfo": "3.20",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/idna@3.20"
+        }
+      ],
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "a7db850025b95ded1eae8a46181a1a6c56c92c96f0e2b005d9ff8dc0210cab44"
+        }
+      ]
+    },
+    {
+      "name": "Jinja2",
+      "SPDXID": "SPDXRef-Package-0035",
+      "versionInfo": "3.1.6",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/jinja2@3.1.6"
+        }
+      ],
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "0137fb05990d35f1275a587e9aee6d56da821fc83491a0fb838183be43f66d6d"
+        }
+      ]
+    },
+    {
+      "name": "MarkupSafe",
+      "SPDXID": "SPDXRef-Package-0036",
+      "versionInfo": "3.0.4",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/markupsafe@3.0.4"
+        }
+      ],
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "007e1ffd9bf65bb6ee96df7b258fc632a4868dd5566037986c64781f35a36e98"
+        }
+      ]
+    },
+    {
+      "name": "opentelemetry-api",
+      "SPDXID": "SPDXRef-Package-0037",
+      "versionInfo": "1.45.2",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/opentelemetry-api@1.45.2"
+        }
+      ],
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "2cbd737377e710ee740d261c94e93fa0f08e6d037c18f17513cc0a2d94479a34"
+        }
+      ]
+    },
+    {
+      "name": "pillow",
+      "SPDXID": "SPDXRef-Package-0038",
+      "versionInfo": "13.0.0",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/pillow@13.0.0"
+        }
+      ],
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "02464da86f561f410e13b061ec37c3068a9cb557a095494157742d07b3c24a27"
+        }
+      ]
+    },
+    {
+      "name": "pycparser",
+      "SPDXID": "SPDXRef-Package-0039",
+      "versionInfo": "3.12",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/pycparser@3.12"
+        }
+      ],
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e"
+        }
+      ]
+    },
+    {
+      "name": "pydantic",
+      "SPDXID": "SPDXRef-Package-0040",
+      "versionInfo": "2.14.4",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/pydantic@2.14.4"
+        }
+      ],
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "653a2ad9f6d8858529c77c72717d0ea991d6c6837fe683246b2f4b2bbfc3fadc"
+        }
+      ]
+    },
+    {
+      "name": "pydantic_core",
+      "SPDXID": "SPDXRef-Package-0041",
+      "versionInfo": "2.50.5",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/pydantic_core@2.50.5"
+        }
+      ],
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "004c784d4642bd1112a9fa9a022543aa17793fd32004f7e903ee97df2086bad4"
+        }
+      ]
+    },
+    {
+      "name": "python-multipart",
+      "SPDXID": "SPDXRef-Package-0042",
+      "versionInfo": "0.0.34",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/python-multipart@0.0.34"
+        }
+      ],
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "b998ae90ca6e1e363261ce2e0e230281b8af53867b757970abd69ee9edcd843a"
+        }
+      ]
+    },
+    {
+      "name": "soupsieve",
+      "SPDXID": "SPDXRef-Package-0043",
+      "versionInfo": "4.1.3",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/soupsieve@4.1.3"
+        }
+      ],
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "13f70186c8f40bf8d0ff7bbab09a18fb149600b465269207b5e5b588f55fda08"
+        }
+      ]
+    },
+    {
+      "name": "sse-starlette",
+      "SPDXID": "SPDXRef-Package-0044",
+      "versionInfo": "3.7.1",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/sse-starlette@3.7.1"
+        }
+      ],
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "9a8256e3e80a0fdc8d1dec14f2bb0b3f304c99f23a6d4d26c61ff50145761597"
+        }
+      ]
+    },
+    {
+      "name": "starlette",
+      "SPDXID": "SPDXRef-Package-0045",
+      "versionInfo": "1.10.0",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/starlette@1.10.0"
+        }
+      ],
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "478c0ab3b4ced6e82719849c118fa406f0278a3499c1a898cd15cd31bdc38ce4"
+        }
+      ]
+    },
+    {
+      "name": "typing-inspection",
+      "SPDXID": "SPDXRef-Package-0046",
+      "versionInfo": "0.4.5",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/typing-inspection@0.4.5"
+        }
+      ],
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "7f16c411e7930dc79596d42ab44672a3fe5f60eb34b781a1647e7872363120c7"
+        }
+      ]
+    },
+    {
+      "name": "typing_extensions",
+      "SPDXID": "SPDXRef-Package-0047",
+      "versionInfo": "4.16.0",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/typing_extensions@4.16.0"
+        }
+      ],
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8"
+        }
+      ]
+    },
+    {
+      "name": "uvicorn",
+      "SPDXID": "SPDXRef-Package-0048",
+      "versionInfo": "0.55.0",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:pypi/uvicorn@0.55.0"
+        }
+      ],
+      "checksums": [
+        {
+          "algorithm": "SHA256",
+          "checksumValue": "b65ae5f0f30cdcbc26a104b93d7d19723aa5f46fec3915a6c247d5795449331c"
         }
       ]
     }
   ],
   "relationships": [
-    {
-      "spdxElementId": "SPDXRef-DOCUMENT",
-      "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-RootApplication"
-    },
     {
       "spdxElementId": "SPDXRef-RootApplication",
       "relationshipType": "DEPENDS_ON",
@@ -588,6 +1061,166 @@
       "spdxElementId": "SPDXRef-RootApplication",
       "relationshipType": "DEPENDS_ON",
       "relatedSpdxElement": "SPDXRef-Package-0016"
+    },
+    {
+      "spdxElementId": "SPDXRef-RootApplication",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-0017"
+    },
+    {
+      "spdxElementId": "SPDXRef-RootApplication",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-0018"
+    },
+    {
+      "spdxElementId": "SPDXRef-RootApplication",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-0019"
+    },
+    {
+      "spdxElementId": "SPDXRef-RootApplication",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-0020"
+    },
+    {
+      "spdxElementId": "SPDXRef-RootApplication",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-0021"
+    },
+    {
+      "spdxElementId": "SPDXRef-RootApplication",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-0022"
+    },
+    {
+      "spdxElementId": "SPDXRef-RootApplication",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-0023"
+    },
+    {
+      "spdxElementId": "SPDXRef-RootApplication",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-0024"
+    },
+    {
+      "spdxElementId": "SPDXRef-RootApplication",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-0025"
+    },
+    {
+      "spdxElementId": "SPDXRef-RootApplication",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-0026"
+    },
+    {
+      "spdxElementId": "SPDXRef-RootApplication",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-0027"
+    },
+    {
+      "spdxElementId": "SPDXRef-RootApplication",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-0028"
+    },
+    {
+      "spdxElementId": "SPDXRef-RootApplication",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-0029"
+    },
+    {
+      "spdxElementId": "SPDXRef-RootApplication",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-0030"
+    },
+    {
+      "spdxElementId": "SPDXRef-RootApplication",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-0031"
+    },
+    {
+      "spdxElementId": "SPDXRef-RootApplication",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-0032"
+    },
+    {
+      "spdxElementId": "SPDXRef-RootApplication",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-0033"
+    },
+    {
+      "spdxElementId": "SPDXRef-RootApplication",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-0034"
+    },
+    {
+      "spdxElementId": "SPDXRef-RootApplication",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-0035"
+    },
+    {
+      "spdxElementId": "SPDXRef-RootApplication",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-0036"
+    },
+    {
+      "spdxElementId": "SPDXRef-RootApplication",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-0037"
+    },
+    {
+      "spdxElementId": "SPDXRef-RootApplication",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-0038"
+    },
+    {
+      "spdxElementId": "SPDXRef-RootApplication",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-0039"
+    },
+    {
+      "spdxElementId": "SPDXRef-RootApplication",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-0040"
+    },
+    {
+      "spdxElementId": "SPDXRef-RootApplication",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-0041"
+    },
+    {
+      "spdxElementId": "SPDXRef-RootApplication",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-0042"
+    },
+    {
+      "spdxElementId": "SPDXRef-RootApplication",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-0043"
+    },
+    {
+      "spdxElementId": "SPDXRef-RootApplication",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-0044"
+    },
+    {
+      "spdxElementId": "SPDXRef-RootApplication",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-0045"
+    },
+    {
+      "spdxElementId": "SPDXRef-RootApplication",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-0046"
+    },
+    {
+      "spdxElementId": "SPDXRef-RootApplication",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-0047"
+    },
+    {
+      "spdxElementId": "SPDXRef-RootApplication",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-0048"
     }
   ]
 }

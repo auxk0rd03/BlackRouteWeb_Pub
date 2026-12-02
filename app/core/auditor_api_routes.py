@@ -5,6 +5,8 @@ import httpx
 import time
 import random
 from app.core.config import settings
+from app.core.http_client import create_safe_async_client, safe_request
+from app.core.security import is_safe_subresource_url
 
 
 class DynamicPacingController:
@@ -237,7 +239,8 @@ class ApiRouteAuditor:
         jitter_min: float = settings.PROBE_JITTER_MIN,
         jitter_max: float = settings.PROBE_JITTER_MAX,
         enable_dynamic_pacing: bool = True,
-        discovered_endpoints: List[str] = None
+        discovered_endpoints: List[str] = None,
+        allow_local_staging: bool = False,
     ) -> List[Dict[str, Any]]:
         findings = []
         parsed = urllib.parse.urlparse(base_url)
@@ -253,10 +256,16 @@ class ApiRouteAuditor:
         # Initialize dynamic pacing controller
         pacing_controller = DynamicPacingController(jitter_min, jitter_max) if enable_dynamic_pacing else None
 
-        async with httpx.AsyncClient(headers=headers, verify=False, follow_redirects=True, timeout=8.0) as client:
+        async with create_safe_async_client(
+            headers=headers,
+            timeout=8.0,
+            allow_local_staging=allow_local_staging,
+        ) as client:
             async def _paced_probe(target: Dict[str, Any], url: str) -> Any:
                 nonlocal waf_detected
                 if waf_detected:
+                    return None
+                if not is_safe_subresource_url(url, allow_local_staging=allow_local_staging):
                     return None
                 async with sem:
                     # Use dynamic pacing if enabled, otherwise use static jitter
@@ -270,7 +279,12 @@ class ApiRouteAuditor:
                         return None
                     try:
                         start_time = time.time()
-                        resp = await client.get(url)
+                        resp = await safe_request(
+                            client,
+                            "GET",
+                            url,
+                            allow_local_staging=allow_local_staging,
+                        )
                         response_time = time.time() - start_time
                         
                         # Record response time for dynamic pacing
@@ -340,9 +354,17 @@ class ApiRouteAuditor:
                         else:
                             await asyncio.sleep(random.uniform(jitter_min, jitter_max))
                         
+                        if not is_safe_subresource_url(g_url, allow_local_staging=allow_local_staging):
+                            continue
                         start_time = time.time()
                         intro_query = {"query": "{ __schema { queryType { name } } }"}
-                        resp = await client.post(g_url, json=intro_query)
+                        resp = await safe_request(
+                            client,
+                            "POST",
+                            g_url,
+                            allow_local_staging=allow_local_staging,
+                            json=intro_query,
+                        )
                         response_time = time.time() - start_time
                         
                         # Record response time for dynamic pacing
@@ -398,7 +420,8 @@ class ApiRouteAuditor:
         discovered_endpoints: List[str],
         base_url: str,
         headers: Dict[str, str],
-        enable_dynamic_pacing: bool = True
+        enable_dynamic_pacing: bool = True,
+        allow_local_staging: bool = False,
     ) -> List[Dict[str, Any]]:
         """Automatically verify high-value discovered routes for actual vulnerability."""
         findings = []
@@ -419,7 +442,11 @@ class ApiRouteAuditor:
         
         seen_verified = set()
 
-        async with httpx.AsyncClient(headers=headers, verify=False, follow_redirects=True, timeout=8.0) as client:
+        async with create_safe_async_client(
+            headers=headers,
+            timeout=8.0,
+            allow_local_staging=allow_local_staging,
+        ) as client:
             for endpoint in high_value_endpoints:
                 # Normalize endpoint path (handling crawler prefixes like */graphql or relative routes)
                 clean = endpoint.strip()
@@ -434,6 +461,9 @@ class ApiRouteAuditor:
                     if not clean.startswith("/"):
                         clean = "/" + clean
                     verify_url = urllib.parse.urljoin(origin, clean)
+
+                if not is_safe_subresource_url(verify_url, allow_local_staging=allow_local_staging):
+                    continue
 
                 if verify_url in seen_verified:
                     continue
@@ -452,7 +482,13 @@ class ApiRouteAuditor:
                     # 1. GraphQL-specific verification
                     if "graphql" in endpoint.lower():
                         intro_query = {"query": "{ __schema { queryType { name } mutationType { name } types { name } } }"}
-                        resp = await client.post(verify_url, json=intro_query)
+                        resp = await safe_request(
+                            client,
+                            "POST",
+                            verify_url,
+                            allow_local_staging=allow_local_staging,
+                            json=intro_query,
+                        )
                         response_time = time.time() - start_time
                         
                         if pacing_controller:
@@ -493,7 +529,12 @@ class ApiRouteAuditor:
                     
                     # 2. Login/auth/universal-login endpoint verification
                     elif any(pattern in endpoint.lower() for pattern in ["universal-login", "login", "auth", "token"]):
-                        resp = await client.get(verify_url)
+                        resp = await safe_request(
+                            client,
+                            "GET",
+                            verify_url,
+                            allow_local_staging=allow_local_staging,
+                        )
                         response_time = time.time() - start_time
                         
                         if pacing_controller:

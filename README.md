@@ -19,23 +19,28 @@ This software tool is provided strictly for educational purposes and authorized 
 ## Codebase Architecture
 
 ```
-BlackRoute-Web-Linux_VersionPopOS/
+BlackRouteWeb_Pub/
 ├── app/
 │   ├── core/
+│   │   ├── audit_log.py          # Hash-chained, ECDSA-P256-signed SQLite & JSONL audit trail
 │   │   ├── auditor_api_routes.py # Probes for OpenAPI/Swagger, actuators, debug, and Git metadata
+│   │   ├── auditor_ast_context.py# Contextual AST reflection analyzer
 │   │   ├── auditor_dom.py        # Client-side DOM XSS sink and postMessage origin analyzer
 │   │   ├── auditor_headers.py    # CSP, HSTS, CORS, Clickjacking, and Cookie hygiene analyzer
 │   │   ├── auditor_secrets.py    # High-confidence regex engine for tokens/secrets in assets
-│   │   ├── config.py             # Global application settings and path resolution
-│   │   ├── database.py           # SQLite persistence layer
+│   │   ├── auth.py               # Zero-plaintext onboarding, RBAC, PBKDF2 + AES-256-GCM credential vault
+│   │   ├── config.py             # Global application settings, enclave fallback, and path confinement
+│   │   ├── database.py           # Dual-path SQLite WAL lakehouse & encrypted findings persistence
 │   │   ├── engine_bridge.py      # Secure IPC adapter for Rust and Go compiled engines
+│   │   ├── http_client.py        # Mandatory TLS >= 1.2 & IP-pinned SSRF-protected transport
 │   │   ├── scanner.py            # Master orchestrator: crawling, audits, scoring, and VIDS trigger
-│   │   └── security.py           # SSRF protection, target validation, and string sanitization
+│   │   └── security.py           # SSRF protection, AES-256-GCM, ECDSA P-256, and posture reporting
 │   ├── routes/
-│   │   ├── api.py                # Async REST endpoints: scanning, logs, STIX/TAXII export
-│   │   └── home.py               # Mission control dashboard view router
-│   ├── static/                   # Brand styling, dark military-industrial terminal CSS, logo
-│   └── templates/                # HTMX-powered Jinja2 dashboard templates
+│   │   ├── api.py                # Async REST endpoints: scanning, SSE logs, STIX/TAXII/SARIF export
+│   │   ├── auth_routes.py        # First-run setup (/setup), login/logout, and /ui/account console
+│   │   └── home.py               # Main Controls, archive, and triage view router
+│   ├── static/                   # Strict-CSP stylesheets, CyberNest logo, vendored HTMX & auth.js
+│   └── templates/                # Strict-CSP Jinja2 templates (login/setup, account, dashboard, archive)
 ├── engines/
 │   ├── web_spider/               # [Rust] High-performance crawler & route regex extractor
 │   │   ├── Cargo.toml
@@ -44,17 +49,19 @@ BlackRoute-Web-Linux_VersionPopOS/
 │       ├── go.mod
 │       └── main.go
 ├── bin/                          # Compiled engine binaries (web_spider, surface_graph)
+├── docs/security/                # Threat model, CUI boundary, ADRs, SSP mapping, and runbooks
 ├── Sources/
 │   └── Utilities/
-│       └── vids_pdf_gen.py       # CyberNest VIDS Web Security Audit PDF report generator
-├── tests/
-│   └── test_audit.py             # Automated unit and module validation tests
-├── blackroute_web.py             # Server entrypoint, CLI diagnostic & simulation engine
+│       └── vids_pdf_gen.py       # CyberNest VIDS Web Security Audit PDF & Markdown generator
+├── tests/                        # Automated unit, E2E, lakehouse, and security remediation tests
+├── blackroute_web.py             # Server entrypoint, CLI diagnostic, --init-admin & simulation engine
 ├── dev.sh                        # Dual-Native Linux orchestrator (CN-DIR-2026-004)
 ├── dev.bat                       # Dual-Native Windows 10/11 orchestrator (CN-DIR-2026-004)
 ├── launcher.sh                   # Unified Linux launcher, venv manager, engine compiler
 ├── launcher.bat                  # Unified Windows CLI launcher
-└── requirements.txt              # Python library dependencies
+├── requirements.lock             # SHA-256 hash-pinned Python dependencies
+├── requirements.txt              # Python library dependencies
+└── SECURITY.md                   # Responsible disclosure & compliance boundary notice
 ```
 
 ---
@@ -69,8 +76,9 @@ BlackRoute-Web complies with **CyberNest Labs Architecture Specification // Stan
 | :--- | :--- | :--- | :--- |
 | **`setup`** | `./dev.sh setup` | `dev.bat setup` | Verifies `go`, `cargo`, `python3`, initializes `.venv`, and installs `requirements.txt`. |
 | **`build`** | `./dev.sh build` | `dev.bat build` | Compiles `bin/web_spider[.exe]` (Rust) and `bin/surface_graph[.exe]` (Go `GOFIPS=1`) + regenerates SBOMs. |
-| **`run` / `serve`** | `./dev.sh run` | `dev.bat run` | Launches the FastAPI/HTMX Mission Control server on `127.0.0.1` (`8000–8100`). |
-| **`cli`** | `./dev.sh cli` | `dev.bat cli` | Executes a deterministic single-sweep CLI diagnostic, engine health, and CMMC 2.0 L2 compliance audit. |
+| **`run` / `serve`** | `./dev.sh run` | `dev.bat run` | Launches the FastAPI/HTMX Main Controls server on `127.0.0.1` (`8090`, fallback `8000–8100`). |
+| **`init-admin`** | `./dev.sh init-admin` | `dev.bat init-admin` | Interactively provisions or resets a local `admin` account with hidden password input. |
+| **`cli`** | `./dev.sh cli` | `dev.bat cli` | Executes a deterministic single-sweep CLI diagnostic, engine health, and security posture audit. |
 | **`simulate`** | `./dev.sh simulate` | `dev.bat simulate` | Runs fault-injection / degraded enterprise attack-surface simulation and writes `Output/simulated_fault_audit.json`. |
 | **`test`** | `./dev.sh test` | `dev.bat test` | Executes Go (`go test`), Rust (`cargo test`), and Python (`unittest`) verification suites. |
 | **`fmt`** | `./dev.sh fmt` | `dev.bat fmt` | Formats Go (`go fmt ./...`) and Rust (`cargo fmt`) polyglot engines. |
@@ -111,7 +119,7 @@ BlackRoute-Web complies with **CyberNest Labs Architecture Specification // Stan
 
 1. Navigate to the project directory:
    ```bash
-   cd BlackRoute-Web-Linux_VersionPopOS
+   cd BlackRouteWeb_Pub
    ```
 
 2. Compile the Rust and Go high-performance engines:
@@ -123,6 +131,49 @@ BlackRoute-Web complies with **CyberNest Labs Architecture Specification // Stan
    ```bash
    ./launcher.sh launch
    ```
+   > **Note:** Run `./launcher.sh` as your normal user (not `sudo`). If an earlier `sudo` run created root-owned database files, BlackRoute-Web automatically falls back to `~/.cache/blackroute_web/` or you can reclaim ownership with `sudo chown -R $(whoami) data blackroute_web.db`.
+
+---
+
+## Initial Account Setup & Encrypted Credential Security
+
+BlackRoute-Web enforces **default-deny RBAC authentication** on every operational route and ships with **zero hardcoded passwords and zero plaintext credential files on disk**. When the application starts with an empty operator store, you can initialize the primary Administrator account through any of three supported methods:
+
+### Option A: Interactive Web Onboarding Wizard (Default on `./launcher.sh`)
+1. Run `./launcher.sh` (or `./launcher.sh launch`).
+2. Your browser opens to `http://127.0.0.1:8090` and redirects automatically to the Authentication Gateway (`/login` / `/setup`).
+3. On first boot, the gateway displays **Step 01 // Initial System Provisioning — Create Primary Administrator Account**:
+   - Enter an **Administrator Username** (3–64 chars, e.g., `admin`).
+   - Optionally provide your **Auditor Display Name** and **Audit Unit / Organization** (stored AES-256-GCM encrypted).
+   - Set a **Master Password** meeting the enterprise complexity policy (minimum 12 characters, including uppercase, lowercase, digit, and special symbol) and confirm it.
+4. Click **Create Administrator & Sign In**. BlackRoute-Web atomically creates the `admin` account, starts an authenticated `HttpOnly; SameSite=Strict` session, and routes you directly into Main Controls. Once completed, `/setup` locks permanently (`303 -> /login`).
+
+### Option B: Interactive Terminal Provisioning & Recovery (`init-admin`)
+If you prefer terminal provisioning, or if an existing administrator account is locked out or needs a password reset:
+```bash
+./launcher.sh init-admin
+# Windows: launcher.bat init-admin
+```
+Prompts for the administrator username and reads the password with terminal echo disabled (`getpass`), storing only the salted, encrypted verifier.
+
+### Option C: Headless / Container Environment Bootstrap
+For automated CI, Docker, or headless deployments, export the initial credentials before first boot:
+```bash
+export BLACKROUTE_ADMIN_USER="secadmin"
+export BLACKROUTE_ADMIN_PASSWORD="YourStrong!Password123"
+./launcher.sh launch
+```
+`BLACKROUTE_ADMIN_PASSWORD` must satisfy the 12-character 4-class complexity policy and is only consumed when the `users` table is empty.
+
+### Password Policy, RBAC Roles & In-App Account Management (`/ui/account`)
+- **Password Policy**: 12–256 characters, at least 1 uppercase letter, 1 lowercase letter, 1 digit, 1 special symbol, cannot equal the username, and blocks common weak passwords.
+- **Brute-Force Lockout**: 5 consecutive failed sign-in attempts lock the account for 15 minutes; every attempt is logged to the tamper-evident audit chain.
+- **In-App Account Console (`/ui/account`)**: Signed-in operators can rotate their own password (automatically revoking all other active sessions), while `admin` users can provision additional `admin`, `operator`, `exporter`, and `viewer` accounts, unlock locked accounts, or disable/enable access.
+
+### Cryptographic Credential Storage Architecture
+- **Two-Layer Verifier Sealing**: Passwords are stretched using `PBKDF2-HMAC-SHA256` (`600,000` iterations, 16-byte CSPRNG salt) and then sealed at rest inside a **username-bound `AES-256-GCM`** authenticated envelope (`aad=BLACKROUTE-USER-VERIFIER-V1:<username>`), preventing row-swap tampering or raw hash extraction from database backups.
+- **Encrypted Profile & Session Metadata**: Operator display names/units and server-side session CSRF tokens are sealed with `AES-256-GCM`; session cookie tokens are stored strictly as SHA-256 digests (`0600` SQLite WAL files, `0700` enclave directory, `O_NOFOLLOW` symlink defense).
+- **Constant-Time & Timing-Safe Verification**: Password and HMAC comparisons use `hmac.compare_digest()`, missing/locked accounts execute a constant-work PBKDF2 pad (CWE-208 mitigation), and all authentication lifecycle events are signed into the `ECDSA P-256` hash-chained audit trail (`/api/audit-events/verify`).
 
 ---
 
@@ -134,21 +185,29 @@ BlackRoute-Web complies with **CyberNest Labs Architecture Specification // Stan
 ./launcher.sh launch
 ```
 
-Expected Terminal Output:
+Expected Terminal Output (First Run):
 ```text
 [INFO] Verifying virtual environment...
-[INFO] Activating virtual environment...
+[INFO] Checking dependencies...
 [INFO] Dependencies verified.
 
 ==================================================
-  BLACKROUTE-WEB v1.0 (CyberNest Labs) BOOTING... 
+  BLACKROUTE-WEB v1.0 (CyberNest Labs) BOOTING...
 ==================================================
 [INIT] SQLite Threat Database Initialized.
-[RECON] Resource allocated. Dashboard: http://127.0.0.1:8000
+[ONBOARDING] Initial Administrator account setup required (zero plaintext defaults).
+[ONBOARDING] Open the browser gateway (/setup) or run './launcher.sh init-admin'.
+[RECON] Resource allocated. Dashboard: http://127.0.0.1:8090
+--------------------------------------------------
+[SETUP REQUIRED] No operator accounts provisioned yet.
+  1. Web Onboarding Wizard : http://127.0.0.1:8090/setup
+  2. Terminal Provisioning : ./launcher.sh init-admin
+  3. Headless Env Bootstrap: BLACKROUTE_ADMIN_USER / BLACKROUTE_ADMIN_PASSWORD
+--------------------------------------------------
 INFO:     Started server process [12345]
 INFO:     Waiting for application startup.
 INFO:     Application startup complete.
-INFO:     Uvicorn running on http://127.0.0.1:8000
+INFO:     Uvicorn running on http://127.0.0.1:8090
 ```
 
 ### Standalone Release Compilation
@@ -160,4 +219,4 @@ To package BlackRoute-Web as a single-file executable using PyInstaller:
 Artifact output will be generated at `dist/BlackRoute_Web_v1.0`.
 
 ---
-refer to Handofff.md
+Refer to [Handoff.md](./Handoff.md) for full architecture, database lakehouse, and developer extension details.

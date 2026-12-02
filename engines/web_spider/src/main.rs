@@ -52,6 +52,7 @@ struct SpiderResult {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     protocol_mutations: Vec<ProtocolMutationFrame>,
     fips_140_3_validated: bool,
+    crypto_module_status: String,
 }
 
 pub const DEFAULT_MAX_DEPTH: usize = 2;
@@ -356,8 +357,7 @@ pub fn is_allowed_domain(url: &str, target_domain: &str) -> bool {
             .split(':')
             .next()
             .unwrap_or("")
-    } else if url.starts_with("//") {
-        let rest = &url[2..];
+    } else if let Some(rest) = url.strip_prefix("//") {
         rest.split('/')
             .next()
             .unwrap_or("")
@@ -381,7 +381,8 @@ fn process_directory_bfs(dir_path: &str, max_depth: usize, target_domain: &str) 
         scripts: Vec::new(),
         forms: Vec::new(),
         protocol_mutations: build_non_rfc_frame_mutations(target_domain),
-        fips_140_3_validated: true,
+        fips_140_3_validated: false,
+        crypto_module_status: "UNVALIDATED_STANDARD_RUST".to_string(),
     };
 
     let mut seen_paths: HashSet<String> = HashSet::new();
@@ -424,7 +425,7 @@ fn process_directory_bfs(dir_path: &str, max_depth: usize, target_domain: &str) 
                     } else {
                         continue;
                     }
-                    if child_path.is_dir() && curr_depth + 1 <= max_depth {
+                    if child_path.is_dir() && curr_depth < max_depth {
                         queue.push_back((child_path, curr_depth + 1));
                     } else if child_path.is_file() {
                         let fname = child_path
@@ -529,7 +530,8 @@ fn process_file(file_path: &str, target_domain: &str) -> SpiderResult {
         scripts,
         forms,
         protocol_mutations: build_non_rfc_frame_mutations(target_domain),
-        fips_140_3_validated: true,
+        fips_140_3_validated: false,
+        crypto_module_status: "UNVALIDATED_STANDARD_RUST".to_string(),
     }
 }
 
@@ -1013,5 +1015,12 @@ mod tests {
         resolve_webpack_chunks(&html, &mut scripts);
         assert!(endpoints.iter().any(|e| e.path == "/api/v1/auth/status"));
         assert!(scripts.iter().any(|s| s.contains("101.deadbeef")));
+    }
+
+    #[test]
+    fn test_honest_fips_status_flag() {
+        let res = process_directory_bfs("/nonexistent_blackroute_path_xyz", 1, "example.com");
+        assert!(!res.fips_140_3_validated);
+        assert_eq!(res.crypto_module_status, "UNVALIDATED_STANDARD_RUST");
     }
 }

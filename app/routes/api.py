@@ -11,20 +11,23 @@ import zipfile
 from typing import Optional, Dict, Any, List
 from pathlib import Path
 
-from fastapi import APIRouter, Form, File, UploadFile, BackgroundTasks, Request, Query
-from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse, PlainTextResponse, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 
+from app.core.audit_log import list_audit_events, record_audit_event, verify_audit_chain
+from app.core.auth import AuthPrincipal, get_client_ip, require_permission, verify_csrf
 from app.core.database import get_latest_scan_findings, get_scan_by_id, update_scan_report_file
 from app.core.config import settings
 from app.core.engine_bridge import engine_available
 from app.core.security import (
+    get_security_posture_report,
     parse_src_list,
-    sanitize_target_input,
-    sanitize_filename,
+    redact_secrets,
+    redact_url_secrets,
     resolve_sandboxed_path,
-    verify_cmmc_controls,
+    sanitize_filename,
+    sanitize_target_input,
     sense_network_medium_802,
-    sign_payload_ed25519,
 )
 from app.core.scanner import (
     WebScanner,
@@ -41,106 +44,97 @@ router = APIRouter()
 logs_lock = LOGS_LOCK
 
 
-def _render_input_mode_panel(mode: str = "single") -> str:
-    """Render the HTMX-swappable input mode control panel for Single Target Domain vs Batch Domain Import."""
+def _render_input_mode_panel(mode: str = "single", csrf_token: str = "") -> str:
+    """Render the HTMX-swappable input mode control panel without inline styles or JS handlers."""
     is_batch = str(mode).lower().strip() == "batch"
-    single_active_style = (
-        "flex: 1; background-color: var(--accent-color); color: #ffffff; border-color: var(--accent-color);"
-        if not is_batch else "flex: 1;"
-    )
-    batch_active_style = (
-        "flex: 1; background-color: var(--accent-color); color: #ffffff; border-color: var(--accent-color);"
-        if is_batch else "flex: 1;"
-    )
     form_endpoint = "/api/scan/batch" if is_batch else "/api/scan"
     mode_val = "batch" if is_batch else "single"
-    single_display = "none" if is_batch else "block"
-    batch_display = "block" if is_batch else "none"
+    single_cls = "panel-hidden" if is_batch else "panel-visible"
+    batch_cls = "panel-visible" if is_batch else "panel-hidden"
     single_required = "" if is_batch else "required"
+    safe_csrf = html.escape(csrf_token or "", quote=True)
 
     return f"""
-    <div class="input-mode-selector" style="display: flex; gap: 0; margin-bottom: 14px; border: 1px solid var(--border-primary);">
+    <div class="input-mode-selector">
         <button type="button"
                 id="toggle-single-mode"
+                data-mode="single"
                 class="btn mode-toggle-btn {'active' if not is_batch else ''}"
                 hx-get="/api/input-mode?mode=single"
                 hx-target="#scan-mode-panel"
-                hx-swap="innerHTML"
-                onclick="if(window.setInputMode) window.setInputMode('single');"
-                style="{single_active_style}">
+                hx-swap="innerHTML">
             Single Target Domain
         </button>
         <button type="button"
                 id="toggle-batch-mode"
+                data-mode="batch"
                 class="btn mode-toggle-btn {'active' if is_batch else ''}"
                 hx-get="/api/input-mode?mode=batch"
                 hx-target="#scan-mode-panel"
-                hx-swap="innerHTML"
-                onclick="if(window.setInputMode) window.setInputMode('batch');"
-                style="{batch_active_style}">
+                hx-swap="innerHTML">
             Batch Domain Import
         </button>
     </div>
 
     <form id="scan-control-form" hx-post="{form_endpoint}" hx-target="#logs-area" hx-swap="innerHTML" hx-encoding="multipart/form-data" enctype="multipart/form-data">
         <input type="hidden" id="input_mode" name="input_mode" value="{mode_val}">
+        <input type="hidden" name="csrf_token" value="{safe_csrf}">
 
-        <div id="single-target-controls" style="display: {single_display};">
-            <label for="target_url" style="color: var(--text-secondary); font-weight: 600; font-size: 0.85em; display: block; margin-bottom: 5px; text-transform: uppercase;">
-                TARGET WEB APPLICATION / DOMAIN:
+        <div id="single-target-controls" class="{single_cls}">
+            <label for="target_url" class="field-label">
+                Target URL or Domain
             </label>
             <div class="input-group">
                 <input type="text" id="target_url" name="target_url" placeholder="https://app.example.com or http://localhost:3000" autocomplete="off" {single_required}>
-                <button type="submit" class="btn-scan btn">ENGAGE</button>
+                <button type="submit" class="btn-scan btn">Start Scan</button>
             </div>
         </div>
 
-        <div id="batch-target-controls" style="display: {batch_display};">
-            <label for="src_list_file" style="color: var(--text-secondary); font-weight: 600; font-size: 0.85em; display: block; margin-bottom: 5px; text-transform: uppercase;">
-                BULK SOURCE FILE UPLOAD (src_list.csv):
+        <div id="batch-target-controls" class="{batch_cls}">
+            <label for="src_list_file" class="field-label">
+                CSV File Upload (src_list.csv)
             </label>
-            <div class="input-group" style="margin-bottom: 10px;">
-                <input type="file" id="src_list_file" name="src_list_file" accept=".csv,text/csv" style="flex-grow: 1; background-color: var(--bg-color); border: 1px solid var(--border-secondary); color: var(--text-primary); padding: 8px; font-size: 0.85em;">
+            <div class="input-group mb-10">
+                <input type="file" id="src_list_file" name="src_list_file" accept=".csv,text/csv" class="file-input-dark">
             </div>
-            <label for="batch_targets" style="color: var(--text-secondary); font-weight: 600; font-size: 0.85em; display: block; margin-bottom: 5px; text-transform: uppercase;">
-                INLINE COMMA-SEPARATED TARGET DOMAINS:
+            <label for="batch_targets" class="field-label">
+                Comma-Separated Target Domains
             </label>
-            <textarea id="batch_targets" name="batch_targets" rows="3" placeholder="www.website01.com,www.website02.com,www.website99.com" style="width: 100%; box-sizing: border-box; background-color: var(--bg-color); border: 1px solid var(--border-secondary); color: var(--text-primary); padding: 10px; font-family: var(--font-mono); font-size: 0.85em; margin-bottom: 10px;"></textarea>
-            <div style="display: flex; gap: 10px; align-items: center;">
-                <button type="submit" class="btn-scan btn" style="flex: 1;">ENGAGE BATCH RECON</button>
-                <a href="/api/export/batch-zip" class="btn btn-batch-export" target="_blank" style="text-align: center;">[ EXPORT BATCH ZIP ]</a>
+            <textarea id="batch_targets" name="batch_targets" rows="3" placeholder="www.website01.com,www.website02.com" class="batch-textarea"></textarea>
+            <div class="batch-btn-row">
+                <button type="submit" class="btn-scan btn flex-1">Start Batch Scan</button>
+                <a href="/api/export/batch-zip" class="btn btn-batch-export" target="_blank">Export Batch ZIP</a>
             </div>
         </div>
 
-        <div class="options-group" style="margin-top: 14px; font-size: 0.82em; color: var(--text-secondary); display: flex; flex-direction: column; gap: 8px;">
-            <div style="display: flex; align-items: center; gap: 8px;">
-                <input type="checkbox" id="stealth_mode" name="stealth_mode" checked style="cursor: pointer;">
-                <label for="stealth_mode" style="cursor: pointer; color: var(--accent-color); font-weight: 600;">Enable Stealth Protocol (Passive Recon &amp; Rate Jitter — Low SOC Footprint)</label>
+        <div class="options-group">
+            <div class="option-row">
+                <input type="checkbox" id="stealth_mode" name="stealth_mode" checked class="pointer">
+                <label for="stealth_mode" class="pointer option-accent">Stealth Mode (suppress active path probes &amp; add request jitter)</label>
             </div>
-            <div style="display: flex; align-items: center; gap: 8px;">
-                <input type="checkbox" id="shadow_mode" name="shadow_mode" style="cursor: pointer;">
-                <label for="shadow_mode" style="cursor: pointer;">Enable Shadow Architecture (Retain low-entropy secrets &amp; raw findings)</label>
+            <div class="option-row">
+                <input type="checkbox" id="shadow_mode" name="shadow_mode" class="pointer">
+                <label for="shadow_mode" class="pointer">Include Low-Confidence Findings (retain low-entropy matches)</label>
             </div>
-            <div style="display: flex; align-items: center; gap: 8px;">
-                <input type="checkbox" id="local_staging" name="local_staging" style="cursor: pointer;">
-                <label for="local_staging" style="cursor: pointer; color: var(--warning-color);">Enable Local Staging Mode (Permit auditing 127.0.0.1 / private test targets)</label>
+            <div class="option-row">
+                <input type="checkbox" id="local_staging" name="local_staging" class="pointer">
+                <label for="local_staging" class="pointer option-warn">Allow Local / Private Targets (127.0.0.1 &amp; private networks)</label>
             </div>
         </div>
 
-        <details style="margin-top: 12px; font-size: 0.82em; color: var(--text-secondary);">
-            <summary style="cursor: pointer; font-weight: 600;">[+] Advanced Authentication &amp; Engagement Headers</summary>
-            <div style="margin-top: 8px;">
-                <label for="engagement_id" style="display: block; margin-bottom: 4px;">Authorized Engagement ID (X-Security-Engagement for SOC Whitelisting):</label>
-                <input type="text" id="engagement_id" name="engagement_id" placeholder="CN-AUDIT-2026-X" style="width: 100%; margin-bottom: 8px;">
+        <details class="auth-details">
+            <summary class="auth-summary">Target Authentication &amp; Engagement Headers</summary>
+            <div class="mt-8">
+                <label for="engagement_id" class="block-label">Engagement ID (X-Security-Engagement)</label>
+                <input type="text" id="engagement_id" name="engagement_id" placeholder="CN-AUDIT-2026-X" class="full-input">
             </div>
-            <div style="margin-top: 4px;">
-                <label for="auth_header" style="display: block; margin-bottom: 4px;">Authorization Header (Bearer / Token / Cookie):</label>
-                <input type="text" id="auth_header" name="auth_header" placeholder="Bearer eyJhbGciOi..." style="width: 100%; margin-bottom: 8px;">
+            <div class="mt-4">
+                <label for="auth_header" class="block-label">Authorization Header</label>
+                <input type="password" id="auth_header" name="auth_header" autocomplete="off" placeholder="Bearer ..." class="full-input">
             </div>
-            <div style="margin-top: 8px;">
-                <label for="auth_macros" style="display: block; margin-bottom: 4px;">Authentication Macros (JSON for session refresh):</label>
-                <textarea id="auth_macros" name="auth_macros" placeholder='[{{"method": "POST", "url": "https://api.example.com/login", "json": {{"username": "user", "password": "pass"}}, "extract_token": "token", "extract_cookies": ["session_id"]}}]' style="width: 100%; height: 80px; font-family: var(--font-mono); font-size: 0.75em;"></textarea>
-                <div style="font-size: 0.7em; color: var(--text-secondary); margin-top: 2px;">JSON array of auth steps for automatic session refresh on 401 errors</div>
+            <div class="mt-8">
+                <label for="auth_macros" class="block-label">Session Refresh Macros (JSON)</label>
+                <textarea id="auth_macros" name="auth_macros" placeholder='[{{"method": "POST", "url": "https://api.example.com/login", "json": {{"username": "user", "password": "pass"}}, "extract_token": "token", "extract_cookies": ["session_id"]}}]' class="macro-textarea"></textarea>
             </div>
         </details>
     </form>
@@ -149,14 +143,18 @@ def _render_input_mode_panel(mode: str = "single") -> str:
 
 @router.get("/input-mode", response_class=HTMLResponse)
 @router.get("/ui/input-mode", response_class=HTMLResponse)
-async def toggle_input_mode(mode: str = Query("single")):
+async def toggle_input_mode(
+    mode: str = Query("single"),
+    principal: AuthPrincipal = Depends(require_permission("status:read")),
+):
     """HTMX endpoint to toggle between 'Single Target Domain' and 'Batch Domain Import'."""
-    return HTMLResponse(content=_render_input_mode_panel(mode))
+    return HTMLResponse(content=_render_input_mode_panel(mode, csrf_token=principal.csrf_token))
 
 
 @router.post("/scan/batch", response_class=HTMLResponse)
 @router.post("/batch-scan", response_class=HTMLResponse)
 async def start_batch_scan(
+    request: Request,
     background_tasks: BackgroundTasks,
     src_list_file: Optional[UploadFile] = File(None),
     batch_targets: Optional[str] = Form(None),
@@ -167,7 +165,9 @@ async def start_batch_scan(
     auth_header: Optional[str] = Form(None),
     stealth_mode: bool = Form(True),
     engagement_id: Optional[str] = Form(None),
-    auth_macros: Optional[str] = Form(None)
+    auth_macros: Optional[str] = Form(None),
+    principal: AuthPrincipal = Depends(require_permission("scan:run")),
+    _: AuthPrincipal = Depends(verify_csrf),
 ):
     """
     Ingests bulk target domains via .csv upload (src_list.csv) and/or inline comma-separated text area,
@@ -203,7 +203,7 @@ async def start_batch_scan(
     try:
         parsed_targets = parse_src_list(combined_raw)
     except ValueError as e:
-        safe_err = html.escape(str(e))
+        safe_err = html.escape(redact_secrets(str(e)))
         return f"""
         <div class="log-entry error">[ERROR] Invalid Batch Target Input: {safe_err}</div>
         <div class="log-entry warning">[HALTED] Batch audit pipeline was not initiated. Please verify target syntax and retry.</div>
@@ -216,6 +216,21 @@ async def start_batch_scan(
         except json.JSONDecodeError:
             pass
 
+    record_audit_event(
+        actor=principal.username,
+        role=principal.role,
+        action="BATCH_SCAN_STARTED",
+        resource=request.url.path,
+        source_ip=get_client_ip(request),
+        outcome="ALLOW",
+        details={
+            "target_count": len(parsed_targets),
+            "targets": [redact_url_secrets(t) for t in parsed_targets[:10]],
+            "local_staging": local_staging,
+            "stealth_mode": stealth_mode,
+        },
+    )
+
     background_tasks.add_task(
         run_batch_scan_pipeline,
         targets=parsed_targets,
@@ -227,23 +242,22 @@ async def start_batch_scan(
         auth_macros=parsed_auth_macros
     )
 
-    safe_preview = html.escape(", ".join(parsed_targets[:5]))
+    safe_preview = html.escape(", ".join(redact_url_secrets(t) for t in parsed_targets[:5]))
     if len(parsed_targets) > 5:
         safe_preview += f" (+{len(parsed_targets) - 5} more)"
 
-    return f"""
-    <div class="log-entry info">[BATCH ENGAGED] Queued {len(parsed_targets)} validated target domains: {safe_preview}</div>
-    <div class="log-entry info">[MISSION ORCHESTRATOR] Batch Pipeline Activated — Outputting to Output/Targ001..Targ{len(parsed_targets):03d} — Streaming Telemetry via SSE...</div>
-    <script>
-        if (typeof window.connectSSE === 'function') {{
-            window.connectSSE();
-        }}
-    </script>
-    """
+    return HTMLResponse(
+        content=f"""
+        <div class="log-entry info">[BATCH STARTED] Queued {len(parsed_targets)} validated target domains: {safe_preview}</div>
+        <div class="log-entry info">[SCANNER] Batch scan started — writing outputs to Output/Targ001..Targ{len(parsed_targets):03d}</div>
+        """,
+        headers={"HX-Trigger": "scanEngaged"},
+    )
 
 
 @router.post("/scan", response_class=HTMLResponse)
 async def start_scan(
+    request: Request,
     background_tasks: BackgroundTasks,
     target_url: Optional[str] = Form(None),
     input_mode: Optional[str] = Form("single"),
@@ -255,7 +269,9 @@ async def start_scan(
     auth_header: Optional[str] = Form(None),
     stealth_mode: bool = Form(True),
     engagement_id: Optional[str] = Form(None),
-    auth_macros: Optional[str] = Form(None)  # JSON string of auth macros
+    auth_macros: Optional[str] = Form(None),
+    principal: AuthPrincipal = Depends(require_permission("scan:run")),
+    _: AuthPrincipal = Depends(verify_csrf),
 ):
     """
     Receives target web URL (or batch input) from UI form and starts background audit pipeline.
@@ -266,6 +282,7 @@ async def start_scan(
 
     if str(input_mode).lower().strip() == "batch" or has_batch_file or has_batch_text or is_comma_list:
         return await start_batch_scan(
+            request=request,
             background_tasks=background_tasks,
             src_list_file=src_list_file,
             batch_targets=batch_targets,
@@ -276,7 +293,9 @@ async def start_scan(
             auth_header=auth_header,
             stealth_mode=stealth_mode,
             engagement_id=engagement_id,
-            auth_macros=auth_macros
+            auth_macros=auth_macros,
+            principal=principal,
+            _=principal,
         )
 
     clean_url = (target_url or "").strip()
@@ -285,15 +304,14 @@ async def start_scan(
         <div class="log-entry error">[ERROR] Invalid Target URL: Target URL cannot be empty.</div>
         <div class="log-entry warning">[HALTED] Audit pipeline was not initiated. Please verify target URL syntax and retry.</div>
         """
-    safe_display = html.escape(clean_url)
+    safe_display = html.escape(redact_url_secrets(clean_url))
 
-    # Parse auth macros if provided
     parsed_auth_macros = []
     if auth_macros:
         try:
             parsed_auth_macros = json.loads(auth_macros)
         except json.JSONDecodeError:
-            pass  # Invalid JSON, ignore
+            pass
 
     try:
         scanner = WebScanner(
@@ -306,36 +324,45 @@ async def start_scan(
             auth_macros=parsed_auth_macros
         )
     except ValueError as e:
-        safe_err = html.escape(str(e))
+        safe_err = html.escape(redact_secrets(str(e)))
         return f"""
         <div class="log-entry error">[ERROR] Invalid Target URL: {safe_err}</div>
         <div class="log-entry warning">[HALTED] Audit pipeline was not initiated. Please verify target URL syntax and retry.</div>
         """
 
+    record_audit_event(
+        actor=principal.username,
+        role=principal.role,
+        action="SCAN_STARTED",
+        resource=redact_url_secrets(scanner.target_url),
+        source_ip=get_client_ip(request),
+        outcome="ALLOW",
+        details={"local_staging": local_staging, "stealth_mode": stealth_mode, "shadow_mode": shadow_mode},
+    )
+
     background_tasks.add_task(scanner.run_pipeline)
 
-    return f"""
-    <div class="log-entry info">[TARGET ENGAGED] {safe_display}</div>
-    <div class="log-entry info">[MISSION ORCHESTRATOR] Pipeline Activated — Streaming Real-Time Telemetry via SSE...</div>
-    <script>
-        if (typeof window.connectSSE === 'function') {{
-            window.connectSSE();
-        }}
-    </script>
-    """
+    return HTMLResponse(
+        content=f"""
+        <div class="log-entry info">[TARGET ENGAGED] {safe_display}</div>
+        <div class="log-entry info">[SCANNER] Scan started — streaming live logs...</div>
+        """,
+        headers={"HX-Trigger": "scanEngaged"},
+    )
 
 @router.get("/stream-logs-sse")
-async def stream_logs_sse(request: Request):
+async def stream_logs_sse(
+    request: Request,
+    _: AuthPrincipal = Depends(require_permission("status:read")),
+):
     """
-    Yields real-time terminal log events via Server-Sent Events (SSE) over a single persistent connection.
-    Eliminates polling overhead and visual stutter.
+    Yields real-time structured JSON log/result events via Server-Sent Events (SSE).
     """
     queue: asyncio.Queue = asyncio.Queue()
     LOG_SUBSCRIBERS.add(queue)
 
     async def event_generator():
         try:
-            # Send initial backlog if present
             with logs_lock:
                 for entry in list(SCAN_LOGS):
                     single_line_entry = entry.replace("\r", "").replace("\n", " ")
@@ -363,43 +390,46 @@ async def stream_logs_sse(request: Request):
         }
     )
 
-@router.get("/stream-logs", response_class=HTMLResponse)
-async def stream_logs():
-    """Atomically consume and ship logs for legacy HTTP polling fallbacks."""
+@router.get("/stream-logs")
+async def stream_logs(_: AuthPrincipal = Depends(require_permission("status:read"))):
+    """Atomically consume and ship structured JSON logs for legacy HTTP polling fallbacks."""
     with logs_lock:
         logs_to_ship = list(SCAN_LOGS)
         SCAN_LOGS.clear()
-    return "".join(logs_to_ship)
+    return JSONResponse(content={"events": [json.loads(x) if x.startswith("{") else {"type": "log", "level": "info", "message": x} for x in logs_to_ship]})
 
 @router.get("/status")
-async def get_status():
+async def get_status(_: AuthPrincipal = Depends(require_permission("status:read"))):
     return {"status": "ready", "system": "BlackRoute-Web v1.0", "streaming": "SSE"}
 
 @router.get("/engines-status", response_class=HTMLResponse)
-async def engines_status():
-    """Returns real-time health badges for the polyglot engine stack."""
+async def engines_status(_: AuthPrincipal = Depends(require_permission("status:read"))):
+    """Returns real-time health badges for the polyglot engine stack without inline styles."""
     rust_spider = engine_available("web_spider")
     go_graph = engine_available("surface_graph")
 
     def badge(name: str, lang: str, active: bool) -> str:
-        color = "var(--accent-color, #5fa8a0)" if active else "var(--warning-color, #b89a5a)"
+        cls = "engine-badge engine-badge-active" if active else "engine-badge engine-badge-fallback"
         status_text = "ACTIVE" if active else "FALLBACK (PY)"
-        return f'<span style="background: rgba(0,0,0,0.3); border: 1px solid {color}; padding: 2px 7px; border-radius: 3px; font-size: 0.72em; color: {color}; margin-right: 5px;">[{lang}] {name}: {status_text}</span>'
+        return f'<span class="{cls}">[{lang}] {name}: {status_text}</span>'
 
-    html_out = '<div style="display: flex; flex-wrap: wrap; gap: 4px; align-items: center;">'
+    html_out = '<div class="engine-badge-row">'
     html_out += badge("Web Spider", "Rust", rust_spider)
     html_out += badge("Surface Graph", "Go", go_graph)
-    html_out += '<span style="background: rgba(0,0,0,0.3); border: 1px solid var(--accent-color); padding: 2px 7px; border-radius: 3px; font-size: 0.72em; color: var(--accent-color);">[Python] DAST &amp; SSE: ONLINE</span>'
+    html_out += '<span class="engine-badge engine-badge-active">[Python] DAST &amp; SSE: ONLINE</span>'
     html_out += '</div>'
     return html_out
 
 @router.get("/export/stix")
-async def export_stix():
+async def export_stix(
+    request: Request,
+    principal: AuthPrincipal = Depends(require_permission("export:data")),
+):
     """Generate authentic STIX 2.1 JSON bundle from recent web audit findings."""
     scan, findings, _ = get_latest_scan_findings()
     now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    target = scan.get("target_url", "unknown_target") if scan else "active_session"
+    target = redact_url_secrets(scan.get("target_url", "unknown_target")) if scan else "active_session"
     bundle_id = f"bundle--{uuid.uuid4()}"
     report_id = f"report--{uuid.uuid4()}"
 
@@ -412,8 +442,8 @@ async def export_stix():
 
         sev = f.get("severity", "LOW")
         cat = f.get("category", "WEB")
-        title = f.get("title", "Web Security Finding")
-        endpoint = f.get("endpoint", target)
+        title = redact_secrets(str(f.get("title", "Web Security Finding")))
+        endpoint = redact_url_secrets(str(f.get("endpoint", target)))
 
         vuln_obj = {
             "type": "vulnerability",
@@ -422,13 +452,13 @@ async def export_stix():
             "created": now_iso,
             "modified": now_iso,
             "name": f"BlackRoute-Web: {title} on {endpoint}",
-            "description": f.get("description", ""),
+            "description": redact_secrets(str(f.get("description", ""))),
             "labels": ["web-application-security", sev.lower(), cat.lower()],
             "confidence": int(float(f.get("confidence", 1.0)) * 100),
             "external_references": [
                 {
                     "source_name": "BlackRoute-Web Security Engine",
-                    "description": f"Audited Endpoint: {endpoint} | PoC: {f.get('curl_command', '')}"
+                    "description": f"Audited Endpoint: {endpoint} | PoC: {redact_secrets(str(f.get('curl_command', '')))}"
                 }
             ]
         }
@@ -448,13 +478,26 @@ async def export_stix():
     }
     stix_objects.insert(0, report_obj)
 
+    record_audit_event(
+        actor=principal.username,
+        role=principal.role,
+        action="EXPORT_DOWNLOADED",
+        resource=request.url.path,
+        source_ip=get_client_ip(request),
+        outcome="ALLOW",
+        details={"format": "stix_2_1", "objects": len(stix_objects)},
+    )
+
     return JSONResponse(
         content={"type": "bundle", "id": bundle_id, "objects": stix_objects},
         headers={"Content-Disposition": "attachment; filename=blackroute_web_stix_2_1.json"}
     )
 
 @router.get("/export/taxii")
-async def export_taxii():
+async def export_taxii(
+    request: Request,
+    principal: AuthPrincipal = Depends(require_permission("export:data")),
+):
     """Generate TAXII 2.1 collection envelope containing web security indicators."""
     scan, findings, _ = get_latest_scan_findings()
     now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -469,14 +512,27 @@ async def export_taxii():
                 "spec_version": "2.1",
                 "created": now_iso,
                 "modified": now_iso,
-                "name": f"Web Threat Indicator: {f.get('title')}",
-                "description": f"Category: {f.get('category')} | Severity: {f.get('severity')} | Endpoint: {f.get('endpoint')} | PoC: {f.get('curl_command', '')}",
-                "pattern": f"[network-traffic:dst_ref.value = '{f.get('endpoint')}']",
+                "name": f"Web Threat Indicator: {redact_secrets(str(f.get('title')))}",
+                "description": (
+                    f"Category: {f.get('category')} | Severity: {f.get('severity')} | "
+                    f"Endpoint: {redact_url_secrets(str(f.get('endpoint')))} | "
+                    f"PoC: {redact_secrets(str(f.get('curl_command', '')))}"
+                ),
+                "pattern": f"[network-traffic:dst_ref.value = '{redact_url_secrets(str(f.get('endpoint')))}']",
                 "pattern_type": "stix"
             }
             for f in findings
         ]
     }
+    record_audit_event(
+        actor=principal.username,
+        role=principal.role,
+        action="EXPORT_DOWNLOADED",
+        resource=request.url.path,
+        source_ip=get_client_ip(request),
+        outcome="ALLOW",
+        details={"format": "taxii_2_1", "objects": len(taxii_envelope["objects"])},
+    )
     return JSONResponse(
         content=taxii_envelope,
         headers={"Content-Disposition": "attachment; filename=blackroute_web_taxii_collection.json"}
@@ -525,80 +581,161 @@ def _report_data_from_scan(
 
 
 @router.post("/scans/{scan_id}/report")
-@router.get("/scans/{scan_id}/report")
-async def generate_report_for_scan(scan_id: int):
+async def generate_report_for_scan(
+    scan_id: int,
+    request: Request,
+    principal: AuthPrincipal = Depends(require_permission("report:generate")),
+    _: AuthPrincipal = Depends(verify_csrf),
+):
     """
     Decoupled on-demand VIDS PDF report compiler for any historical or completed scan.
-    Enables reporting engine to execute independently from detection engine.
+    Saves generated PDFs to restricted settings.REPORTS_DIR (never public /static/).
     """
     scan, findings, endpoints = get_scan_by_id(scan_id)
     if not scan:
         return JSONResponse(status_code=404, content={"error": f"Scan ID {scan_id} not found."})
 
     report_data = _report_data_from_scan(scan, findings, endpoints)
+    reports_root = settings.REPORTS_DIR.resolve()
+    os.makedirs(reports_root, mode=0o700, exist_ok=True)
 
     loop = asyncio.get_running_loop()
     report_file = await loop.run_in_executor(
         None,
         generate_web_report,
         report_data,
-        str(settings.STATIC_DIR)
+        str(reports_root)
     )
+    try:
+        pdf_p = resolve_sandboxed_path(reports_root, sanitize_filename(report_file, allowed_extensions=(".pdf",)))
+        if pdf_p.exists() and not pdf_p.is_symlink():
+            os.chmod(pdf_p, 0o600)
+    except (ValueError, OSError):
+        pass
     update_scan_report_file(scan_id, report_file)
+
+    record_audit_event(
+        actor=principal.username,
+        role=principal.role,
+        action="REPORT_GENERATED",
+        resource=f"/api/scans/{scan_id}/report",
+        source_ip=get_client_ip(request),
+        outcome="ALLOW",
+        details={"scan_id": scan_id, "report_file": report_file},
+    )
 
     return JSONResponse({
         "status": "success",
         "scan_id": scan_id,
         "report_file": report_file,
-        "download_url": f"/static/{report_file}"
+        "download_url": f"/api/reports/{report_file}"
     })
 
+
+@router.get("/reports/{filename}")
+async def download_generated_report(
+    filename: str,
+    request: Request,
+    principal: AuthPrincipal = Depends(require_permission("export:data")),
+):
+    """Serve generated VIDS PDF audit reports from restricted REPORTS_DIR behind auth & RBAC."""
+    try:
+        safe_name = sanitize_filename(filename, allowed_extensions=(".pdf",))
+        report_path = resolve_sandboxed_path(settings.REPORTS_DIR, safe_name)
+    except ValueError:
+        return JSONResponse(status_code=400, content={"error": "Invalid report filename"})
+
+    if not report_path.is_file() or report_path.is_symlink():
+        return JSONResponse(status_code=404, content={"error": "Report file not found."})
+
+    record_audit_event(
+        actor=principal.username,
+        role=principal.role,
+        action="EXPORT_DOWNLOADED",
+        resource=request.url.path,
+        source_ip=get_client_ip(request),
+        outcome="ALLOW",
+        details={"format": "pdf", "filename": safe_name},
+    )
+    return FileResponse(
+        path=str(report_path),
+        media_type="application/pdf",
+        filename=safe_name,
+    )
+
+
 @router.get("/export/report-latest")
-async def export_latest_report():
-    """Generates and redirects to the PDF audit report for the most recent scan."""
-    from fastapi.responses import RedirectResponse
-    scan, _, _ = get_latest_scan_findings()
+async def export_latest_report(
+    request: Request,
+    principal: AuthPrincipal = Depends(require_permission("export:data")),
+):
+    """Generates (if needed) and serves the PDF audit report for the most recent scan."""
+    scan, findings, endpoints = get_latest_scan_findings()
     if not scan:
         return JSONResponse(status_code=404, content={"error": "No scan records found."})
 
+    reports_root = settings.REPORTS_DIR.resolve()
+    os.makedirs(reports_root, mode=0o700, exist_ok=True)
     raw_report_file = scan.get("report_file")
     if raw_report_file:
         try:
             safe_report = sanitize_filename(str(raw_report_file), allowed_extensions=(".pdf",))
-            static_pdf = resolve_sandboxed_path(settings.STATIC_DIR, safe_report)
-            if static_pdf.is_file() and not static_pdf.is_symlink():
-                return RedirectResponse(f"/static/{safe_report}")
+            report_pdf = resolve_sandboxed_path(reports_root, safe_report)
+            if report_pdf.is_file() and not report_pdf.is_symlink():
+                record_audit_event(
+                    actor=principal.username,
+                    role=principal.role,
+                    action="EXPORT_DOWNLOADED",
+                    resource=request.url.path,
+                    source_ip=get_client_ip(request),
+                    outcome="ALLOW",
+                    details={"format": "pdf", "filename": safe_report},
+                )
+                return FileResponse(path=str(report_pdf), media_type="application/pdf", filename=safe_report)
         except ValueError:
             pass
 
-    res = await generate_report_for_scan(scan["id"])
-    if isinstance(res, JSONResponse):
-        import json
-        body = json.loads(res.body.decode())
-        if "download_url" in body:
-            dl_url = str(body["download_url"])
-            if dl_url.startswith("/static/"):
-                try:
-                    safe_dl = sanitize_filename(dl_url[len("/static/"):], allowed_extensions=(".pdf",))
-                    return RedirectResponse(f"/static/{safe_dl}")
-                except ValueError:
-                    pass
-    return res
+    report_data = _report_data_from_scan(scan, findings, endpoints)
+    loop = asyncio.get_running_loop()
+    report_file = await loop.run_in_executor(
+        None,
+        generate_web_report,
+        report_data,
+        str(reports_root),
+    )
+    safe_dl = sanitize_filename(report_file, allowed_extensions=(".pdf",))
+    report_pdf = resolve_sandboxed_path(reports_root, safe_dl)
+    if report_pdf.exists() and not report_pdf.is_symlink():
+        os.chmod(report_pdf, 0o600)
+    update_scan_report_file(scan["id"], safe_dl)
+
+    record_audit_event(
+        actor=principal.username,
+        role=principal.role,
+        action="EXPORT_DOWNLOADED",
+        resource=request.url.path,
+        source_ip=get_client_ip(request),
+        outcome="ALLOW",
+        details={"format": "pdf", "filename": safe_dl, "scan_id": scan["id"]},
+    )
+    return FileResponse(path=str(report_pdf), media_type="application/pdf", filename=safe_dl)
 
 @router.get("/poc/{filename:path}")
-async def download_poc(filename: str):
+async def download_poc(
+    filename: str,
+    request: Request,
+    principal: AuthPrincipal = Depends(require_permission("export:data")),
+):
     """Serve HTML PoC files for download with strict filename & sandbox boundary validation."""
     try:
         safe_filename = sanitize_filename(filename, allowed_extensions=(".html",))
     except ValueError:
         return JSONResponse(status_code=400, content={"error": "Invalid filename"})
     
-    # Try to find the HTML PoC content from the latest scan findings
     scan, findings, _ = get_latest_scan_findings()
     if not scan:
         return JSONResponse(status_code=404, content={"error": "No scan records found."})
     
-    # Find the finding with matching HTML PoC filename
     poc_content = None
     for finding in findings:
         if finding.get("html_poc") == safe_filename and "html_poc_content" in finding:
@@ -607,26 +744,30 @@ async def download_poc(filename: str):
     
     escaped_filename = html.escape(safe_filename)
     if not poc_content:
-        # Fallback to a generic PoC template
         poc_content = f"""<!DOCTYPE html>
 <html>
 <head>
     <title>HTML PoC - {escaped_filename}</title>
-    <style>
-        body {{ font-family: Arial, sans-serif; padding: 20px; background: #1a1a1a; color: #eee; }}
-        .warning {{ background: #ff6b6b; color: white; padding: 15px; border-radius: 5px; margin-bottom: 20px; }}
-    </style>
 </head>
 <body>
-    <div class="warning">
-        <h2>⚠️ Proof of Concept File</h2>
+    <div>
+        <h2>Proof of Concept File</h2>
         <p>This is a demonstration file for security testing purposes only.</p>
         <p>File: {escaped_filename}</p>
     </div>
     <p>Note: The specific PoC content was not found in the latest scan. This is a placeholder.</p>
 </body>
 </html>"""
-    
+
+    record_audit_event(
+        actor=principal.username,
+        role=principal.role,
+        action="EXPORT_DOWNLOADED",
+        resource=request.url.path,
+        source_ip=get_client_ip(request),
+        outcome="ALLOW",
+        details={"format": "html_poc", "filename": safe_filename},
+    )
     return HTMLResponse(content=poc_content, headers={
         "Content-Disposition": f"attachment; filename={safe_filename}",
         "Content-Type": "text/html; charset=utf-8",
@@ -796,13 +937,13 @@ def _build_sarif_report(scan: Dict[str, Any], findings: List[Dict[str, Any]]) ->
             "ruleId": rule_id,
             "level": sarif_level,
             "message": {
-                "text": finding.get("title", "Security Finding")
+                "text": redact_secrets(str(finding.get("title", "Security Finding")))
             },
             "locations": [
                 {
                     "physicalLocation": {
                         "artifactLocation": {
-                            "uri": finding.get("endpoint", scan.get("target_url", "https://target.domain/"))
+                            "uri": redact_url_secrets(str(finding.get("endpoint", scan.get("target_url", "https://target.domain/"))))
                         },
                         "region": {
                             "startLine": 1,
@@ -820,7 +961,7 @@ def _build_sarif_report(scan: Dict[str, Any], findings: List[Dict[str, Any]]) ->
                                     "location": {
                                         "physicalLocation": {
                                             "artifactLocation": {
-                                                "uri": finding.get("endpoint", scan.get("target_url", "https://target.domain/"))
+                                                "uri": redact_url_secrets(str(finding.get("endpoint", scan.get("target_url", "https://target.domain/"))))
                                             },
                                             "region": {
                                                 "startLine": 1,
@@ -828,7 +969,7 @@ def _build_sarif_report(scan: Dict[str, Any], findings: List[Dict[str, Any]]) ->
                                             }
                                         },
                                         "message": {
-                                            "text": finding.get("description", "")
+                                            "text": redact_secrets(str(finding.get("description", "")))
                                         }
                                     }
                                 }
@@ -847,8 +988,8 @@ def _build_sarif_report(scan: Dict[str, Any], findings: List[Dict[str, Any]]) ->
             "properties": {
                 "category": finding.get("category", "GENERAL"),
                 "confidence": finding.get("confidence", 1.0),
-                "curl_command": finding.get("curl_command", ""),
-                "evidence": finding.get("evidence", "")
+                "curl_command": redact_secrets(str(finding.get("curl_command", ""))),
+                "evidence": redact_secrets(str(finding.get("evidence", "")))
             }
         }
         sarif_results.append(result)
@@ -887,26 +1028,51 @@ def _build_sarif_report(scan: Dict[str, Any], findings: List[Dict[str, Any]]) ->
     }
 
 @router.get("/export/sarif")
-async def export_sarif():
+async def export_sarif(
+    request: Request,
+    principal: AuthPrincipal = Depends(require_permission("export:data")),
+):
     """Generate SARIF (Static Analysis Results Interchange Format) for CI/CD integration from latest scan."""
     scan, findings, _ = get_latest_scan_findings()
     if not scan:
         return JSONResponse(status_code=404, content={"error": "No scan records found."})
     
     sarif_report = _build_sarif_report(scan, findings)
+    record_audit_event(
+        actor=principal.username,
+        role=principal.role,
+        action="EXPORT_DOWNLOADED",
+        resource=request.url.path,
+        source_ip=get_client_ip(request),
+        outcome="ALLOW",
+        details={"format": "sarif", "scan_id": scan.get("id")},
+    )
     return JSONResponse(
         content=sarif_report,
         headers={"Content-Disposition": "attachment; filename=blackroute_web_sarif.json"}
     )
 
 @router.get("/scans/{scan_id}/export/sarif")
-async def export_scan_sarif(scan_id: int):
+async def export_scan_sarif(
+    scan_id: int,
+    request: Request,
+    principal: AuthPrincipal = Depends(require_permission("export:data")),
+):
     """Generate SARIF for a specific scan ID."""
     scan, findings, _ = get_scan_by_id(scan_id)
     if not scan:
         return JSONResponse(status_code=404, content={"error": f"Scan ID {scan_id} not found."})
     
     sarif_report = _build_sarif_report(scan, findings)
+    record_audit_event(
+        actor=principal.username,
+        role=principal.role,
+        action="EXPORT_DOWNLOADED",
+        resource=request.url.path,
+        source_ip=get_client_ip(request),
+        outcome="ALLOW",
+        details={"format": "sarif", "scan_id": scan_id},
+    )
     return JSONResponse(
         content=sarif_report,
         headers={"Content-Disposition": f"attachment; filename=blackroute_web_sarif_scan_{scan_id}.json"}
@@ -918,13 +1084,26 @@ def _build_markdown_triage(scan: Dict[str, Any], findings: List[Dict[str, Any]],
     return build_bug_bounty_markdown_triage(scan, findings, endpoints)
 
 @router.get("/scans/{scan_id}/export/markdown")
-async def export_markdown_triage(scan_id: int):
+async def export_markdown_triage(
+    scan_id: int,
+    request: Request,
+    principal: AuthPrincipal = Depends(require_permission("export:data")),
+):
     """Generate a triage summary in Markdown format for HackerOne, Jira, or GitHub Issues."""
     scan, findings, endpoints = get_scan_by_id(scan_id)
     if not scan:
         return JSONResponse(status_code=404, content={"error": f"Scan ID {scan_id} not found."})
     
     markdown_content = _build_markdown_triage(scan, findings, endpoints)
+    record_audit_event(
+        actor=principal.username,
+        role=principal.role,
+        action="EXPORT_DOWNLOADED",
+        resource=request.url.path,
+        source_ip=get_client_ip(request),
+        outcome="ALLOW",
+        details={"format": "markdown", "scan_id": scan_id},
+    )
     return Response(
         content=markdown_content,
         media_type="text/markdown; charset=utf-8",
@@ -932,7 +1111,10 @@ async def export_markdown_triage(scan_id: int):
     )
 
 @router.get("/export/markdown")
-async def export_latest_markdown_triage():
+async def export_latest_markdown_triage(
+    request: Request,
+    principal: AuthPrincipal = Depends(require_permission("export:data")),
+):
     """Generate a triage summary in Markdown format for the latest scan."""
     scan, findings, endpoints = get_latest_scan_findings()
     if not scan:
@@ -941,6 +1123,15 @@ async def export_latest_markdown_triage():
     raw_id = str(scan.get("id", "latest"))
     safe_id = re.sub(r"[^A-Za-z0-9_\-]", "", raw_id) or "latest"
     markdown_content = _build_markdown_triage(scan, findings, endpoints)
+    record_audit_event(
+        actor=principal.username,
+        role=principal.role,
+        action="EXPORT_DOWNLOADED",
+        resource=request.url.path,
+        source_ip=get_client_ip(request),
+        outcome="ALLOW",
+        details={"format": "markdown", "scan_id": safe_id},
+    )
     return Response(
         content=markdown_content,
         media_type="text/markdown; charset=utf-8",
@@ -997,17 +1188,10 @@ def compile_batch_zip_archive(base_output_dir: Optional[Path] = None) -> Optiona
     return buf.getvalue()
 
 
-@router.get("/export/batch-zip")
-@router.post("/export/batch-zip")
-async def export_batch_zip():
-    """
-    Generate and download a compiled ZIP archive containing all sub-directory reports
-    (Output/Targ001 .. Output/Targ00N) upon completion of a batch scan.
-    """
+async def _build_batch_zip_response(request: Request, principal: AuthPrincipal) -> Response:
     zip_bytes = compile_batch_zip_archive(settings.OUTPUT_DIR)
 
     if not zip_bytes:
-        # Fallback: if a single scan was completed in SQLite, materialize Output/Targ001 on-demand
         scan, findings, endpoints = get_latest_scan_findings()
         if scan:
             report_data = _report_data_from_scan(scan, findings, endpoints)
@@ -1033,6 +1217,15 @@ async def export_batch_zip():
 
     now_tag = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
     zip_filename = f"BlackRoute_Batch_Reports_{now_tag}.zip"
+    record_audit_event(
+        actor=principal.username,
+        role=principal.role,
+        action="EXPORT_DOWNLOADED",
+        resource=request.url.path,
+        source_ip=get_client_ip(request),
+        outcome="ALLOW",
+        details={"format": "batch_zip", "filename": zip_filename},
+    )
     return Response(
         content=zip_bytes,
         media_type="application/zip",
@@ -1040,21 +1233,40 @@ async def export_batch_zip():
     )
 
 
+@router.get("/export/batch-zip")
+async def export_batch_zip(
+    request: Request,
+    principal: AuthPrincipal = Depends(require_permission("export:data")),
+):
+    """Download a compiled ZIP archive containing Output/Targ001..Output/Targ00N artifacts."""
+    return await _build_batch_zip_response(request, principal)
+
+
+@router.post("/export/batch-zip")
+async def export_batch_zip_post(
+    request: Request,
+    principal: AuthPrincipal = Depends(require_permission("export:data")),
+    _: AuthPrincipal = Depends(verify_csrf),
+):
+    """CSRF-protected POST handler for batch ZIP export."""
+    return await _build_batch_zip_response(request, principal)
+
+
 @router.get("/compliance/cmmc")
 @router.get("/compliance/stig")
-async def export_cmmc_stig_compliance():
-    """Exports CMMC Level 1 & Level 2 (NIST SP 800-171) and DISA STIG verification ledger."""
-    return JSONResponse(content=verify_cmmc_controls())
+async def export_cmmc_stig_compliance(_: AuthPrincipal = Depends(require_permission("compliance:read"))):
+    """Exports measured runtime security posture facts without unsupported compliance pass/score assertions."""
+    return JSONResponse(content=get_security_posture_report())
 
 
 @router.get("/network-sense")
-async def export_network_sense():
-    """IEEE 802.3 (Wired) & IEEE 802.11w (Wireless PMF) Medium Sensing Validation."""
+async def export_network_sense(_: AuthPrincipal = Depends(require_permission("compliance:read"))):
+    """Observe local network interfaces without asserting unverified 802.11w PMF enforcement."""
     return JSONResponse(content=sense_network_medium_802())
 
 
 @router.get("/sbom/cyclonedx")
-async def export_sbom_cyclonedx():
+async def export_sbom_cyclonedx(_: AuthPrincipal = Depends(require_permission("compliance:read"))):
     sbom_path = Path(settings.BASE_DIR) / "SBOM.cyclonedx.json"
     if sbom_path.is_file() and not sbom_path.is_symlink():
         return JSONResponse(content=json.loads(sbom_path.read_text(encoding="utf-8")))
@@ -1062,9 +1274,27 @@ async def export_sbom_cyclonedx():
 
 
 @router.get("/sbom/spdx")
-async def export_sbom_spdx():
+async def export_sbom_spdx(_: AuthPrincipal = Depends(require_permission("compliance:read"))):
     sbom_path = Path(settings.BASE_DIR) / "SBOM.spdx.json"
     if sbom_path.is_file() and not sbom_path.is_symlink():
         return JSONResponse(content=json.loads(sbom_path.read_text(encoding="utf-8")))
     return JSONResponse(content={"spdxVersion": "SPDX-2.3", "status": "pending_build"})
+
+
+@router.get("/audit-events")
+async def get_audit_events(
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    _: AuthPrincipal = Depends(require_permission("audit:view")),
+):
+    """Return durable structured audit events (admin only)."""
+    return JSONResponse(content={"events": list_audit_events(limit=limit, offset=offset)})
+
+
+@router.get("/audit-events/verify")
+async def get_audit_chain_verification(
+    _: AuthPrincipal = Depends(require_permission("audit:view")),
+):
+    """Verify hash-chain and ECDSA-P256 signatures across all durable audit records (admin only)."""
+    return JSONResponse(content=verify_audit_chain())
 

@@ -1,0 +1,157 @@
+* {
+  box-sizing: border-box;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+}
+
+body {
+  font-family: "Times New Roman", Times, Georgia, serif;
+  color: #000000;
+  background-color: #FFFFFF;
+  margin: 36px auto;
+  max-width: 940px;
+  line-height: 1.45;
+  padding: 0 20px;
+}
+
+.doc-banner {
+  border: 2px solid #000000;
+  padding: 16px 20px;
+  margin-bottom: 28px;
+  background: #FAFAFA;
+}
+
+.doc-banner h1 {
+  margin: 0 0 8px 0;
+  font-size: 22pt;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  border-bottom: 1px solid #000000;
+  padding-bottom: 6px;
+}
+
+.doc-meta {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 10.5pt;
+  margin-top: 8px;
+}
+
+.doc-meta td {
+  padding: 4px 8px;
+  border: 1px solid #000000;
+}
+
+.finding-card {
+  border: 2px solid #000000;
+  margin-bottom: 28px;
+  page-break-inside: avoid;
+  background: #FFFFFF;
+}
+
+.finding-header {
+  background: #000000;
+  color: #FFFFFF;
+  font-family: "Courier New", Courier, monospace;
+  font-size: 9.5pt;
+  font-weight: bold;
+  padding: 6px 12px;
+  display: flex;
+  justify-content: space-between;
+}
+
+.finding-title {
+  margin: 0;
+  padding: 10px 12px;
+  font-size: 14pt;
+  border-bottom: 1px solid #000000;
+  background: #F4F4F4;
+}
+
+.meta-grid {
+  width: 100%;
+  border-collapse: collapse;
+  border-bottom: 1px solid #000000;
+  font-size: 10pt;
+}
+
+.meta-grid th {
+  background: #EAEAEA;
+  text-align: left;
+  padding: 6px 10px;
+  border-right: 1px solid #000000;
+  font-family: "Times New Roman", Times, serif;
+  font-weight: bold;
+  width: 18%;
+}
+
+.meta-grid td {
+  padding: 6px 10px;
+  border-right: 1px solid #000000;
+  width: 15%;
+}
+
+.meta-grid td:last-child {
+  border-right: none;
+}
+
+.section-block {
+  padding: 10px 12px;
+  border-bottom: 1px solid #000000;
+}
+
+.section-block:last-child {
+  border-bottom: none;
+}
+
+.block-label {
+  font-family: "Courier New", Courier, monospace;
+  font-size: 8.5pt;
+  font-weight: bold;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  margin-bottom: 6px;
+  color: #222222;
+}
+
+.summary-text {
+  margin: 0;
+  font-size: 11pt;
+}
+
+pre,
+code {
+  font-family: "Courier New", Courier, monospace;
+  font-size: 9.5pt;
+}
+
+pre {
+  background: #F8F8F8;
+  padding: 10px;
+  margin: 0;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+  border: 1px solid #000000;
+  border-left: 4px solid #000000;
+}
+
+p code,
+h2 code,
+td code {
+  background: #F0F0F0;
+  padding: 1px 4px;
+  border: 1px solid #CCCCCC;
+}
+
+@media print {
+  body {
+    margin: 0;
+    max-width: 100%;
+  }
+
+  .finding-header {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+}

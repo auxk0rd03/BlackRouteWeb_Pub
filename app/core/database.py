@@ -5,7 +5,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Any
 from app.core.config import settings
-from app.core.security import encrypt_aes256_gcm
+from app.core.security import (
+    decrypt_sensitive_field,
+    encrypt_aes256_gcm,
+    encrypt_sensitive_field,
+    harden_sqlite_file_permissions,
+    redact_secrets,
+    redact_url_secrets,
+)
 from services.feature_extractor import (
     apply_lakehouse_pragmas,
     extract_finding_features,
@@ -239,11 +246,12 @@ def init_db(db_path: Optional[Path | str] = None) -> None:
     conn.close()
 
     target_db = Path(db_path) if db_path is not None else Path(settings.DB_PATH)
-    try:
-        if os.path.exists(target_db) and not os.path.islink(target_db):
-            os.chmod(target_db, 0o600)
-    except OSError:
-        pass
+    harden_sqlite_file_permissions(target_db)
+
+    from app.core.audit_log import init_audit_store
+    from app.core.auth import init_auth_store
+    init_audit_store(target_db)
+    init_auth_store(target_db)
 
     # Also ensure dedicated archive lakehouse DB is initialized in WAL mode
     archive_path = get_archive_db_path()
@@ -251,11 +259,7 @@ def init_db(db_path: Optional[Path | str] = None) -> None:
         arch_conn = get_db_connection(archive_path)
         init_lakehouse_schema(arch_conn)
         arch_conn.close()
-        try:
-            if os.path.exists(archive_path) and not os.path.islink(archive_path):
-                os.chmod(archive_path, 0o600)
-        except OSError:
-            pass
+        harden_sqlite_file_permissions(archive_path)
 
 
 def _archive_scan_to_lakehouse(
@@ -332,7 +336,8 @@ def save_scan_record(
     sensitive_json = json.dumps(sensitive_routes or [])
     techs_json = json.dumps(technologies or [])
 
-    seal_payload = json.dumps({"target_url": target_url, "findings_count": findings_count, "risk_score": risk_score}).encode("utf-8")
+    safe_target_url = redact_url_secrets(target_url)
+    seal_payload = json.dumps({"target_url": safe_target_url, "findings_count": findings_count, "risk_score": risk_score}).encode("utf-8")
     encrypted_seal = encrypt_aes256_gcm(seal_payload)
 
     cursor.execute(
@@ -346,7 +351,7 @@ def save_scan_record(
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
-            target_url,
+            safe_target_url,
             status,
             pages_crawled,
             endpoints_found,
@@ -367,6 +372,10 @@ def save_scan_record(
     scan_id = cursor.lastrowid
 
     for f in findings:
+        safe_endpoint = redact_url_secrets(str(f.get("endpoint", safe_target_url)))
+        safe_evidence = redact_secrets(str(f.get("evidence", "")))[:1500]
+        safe_curl = redact_secrets(str(f.get("curl_command", "")))
+        safe_poc_html = redact_secrets(str(f.get("html_poc_content", "")))
         cursor.execute(
             """
             INSERT INTO findings (scan_id, severity, category, title, description, endpoint, evidence, confidence, remediation, curl_command, html_poc_content, html_poc)
@@ -376,14 +385,14 @@ def save_scan_record(
                 scan_id,
                 str(f.get("severity", "INFO")).upper(),
                 str(f.get("category", "GENERAL")).upper(),
-                str(f.get("title", "Security Finding")),
-                str(f.get("description", "")),
-                str(f.get("endpoint", target_url)),
-                str(f.get("evidence", ""))[:1500],
+                redact_secrets(str(f.get("title", "Security Finding"))),
+                redact_secrets(str(f.get("description", ""))),
+                safe_endpoint,
+                encrypt_sensitive_field(safe_evidence),
                 float(f.get("confidence", 1.0)),
                 str(f.get("remediation", "")),
-                str(f.get("curl_command", "")),
-                str(f.get("html_poc_content", "")),
+                encrypt_sensitive_field(safe_curl),
+                encrypt_sensitive_field(safe_poc_html),
                 str(f.get("html_poc", ""))
             )
         )
@@ -396,7 +405,7 @@ def save_scan_record(
             """,
             (
                 scan_id,
-                str(ep.get("url", "")),
+                redact_url_secrets(str(ep.get("url", ""))),
                 str(ep.get("method", "GET")),
                 ep.get("status_code"),
                 str(ep.get("content_type", "")),
@@ -408,7 +417,7 @@ def save_scan_record(
     _archive_scan_to_lakehouse(
         conn=conn,
         scan_id_str=scan_id_str,
-        target_url=target_url,
+        target_url=safe_target_url,
         findings=findings,
         endpoints=endpoints,
         report_file=report_file,
@@ -417,6 +426,7 @@ def save_scan_record(
 
     conn.commit()
     conn.close()
+    harden_sqlite_file_permissions(settings.DB_PATH)
 
     # Mirror lakehouse records to dedicated archive database if separate
     archive_path = get_archive_db_path()
@@ -426,7 +436,7 @@ def save_scan_record(
             _archive_scan_to_lakehouse(
                 conn=arch_conn,
                 scan_id_str=scan_id_str,
-                target_url=target_url,
+                target_url=safe_target_url,
                 findings=findings,
                 endpoints=endpoints,
                 report_file=report_file,
@@ -434,6 +444,7 @@ def save_scan_record(
             )
             arch_conn.commit()
             arch_conn.close()
+            harden_sqlite_file_permissions(archive_path)
         except Exception:
             pass
 
@@ -461,6 +472,14 @@ def _hydrate_scan_row(scan_row: sqlite3.Row) -> Dict[str, Any]:
     return scan
 
 
+def _decrypt_finding_row(row: sqlite3.Row) -> Dict[str, Any]:
+    d = dict(row)
+    for col in ("evidence", "curl_command", "html_poc_content"):
+        if d.get(col):
+            d[col] = decrypt_sensitive_field(d[col])
+    return d
+
+
 def get_latest_scan_findings() -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Retrieve the most recent scan record, its findings, and endpoints."""
     conn = get_db_connection()
@@ -473,7 +492,7 @@ def get_latest_scan_findings() -> Tuple[Optional[Dict[str, Any]], List[Dict[str,
 
     scan = _hydrate_scan_row(scan_row)
     cursor.execute("SELECT * FROM findings WHERE scan_id = ? ORDER BY id ASC", (scan["id"],))
-    findings = [dict(row) for row in cursor.fetchall()]
+    findings = [_decrypt_finding_row(row) for row in cursor.fetchall()]
 
     cursor.execute("SELECT * FROM endpoints WHERE scan_id = ? ORDER BY id ASC", (scan["id"],))
     endpoints = [dict(row) for row in cursor.fetchall()]
@@ -494,7 +513,7 @@ def get_scan_by_id(scan_id: int) -> Tuple[Optional[Dict[str, Any]], List[Dict[st
 
     scan = _hydrate_scan_row(scan_row)
     cursor.execute("SELECT * FROM findings WHERE scan_id = ? ORDER BY id ASC", (scan["id"],))
-    findings = [dict(row) for row in cursor.fetchall()]
+    findings = [_decrypt_finding_row(row) for row in cursor.fetchall()]
 
     cursor.execute("SELECT * FROM endpoints WHERE scan_id = ? ORDER BY id ASC", (scan["id"],))
     endpoints = [dict(row) for row in cursor.fetchall()]

@@ -1,78 +1,78 @@
 # ==============================================================================
-# CyberNest Labs: BlackRoute-Web Multi-Stage Production Container
-# Stage 1: Build polyglot compiled engines (Rust web_spider & Go surface_graph)
-# Stage 2: Minimal hardened Python 3.12 runtime
+# CyberNest Labs: BlackRoute-Web Multi-Stage Hardened Container
+# Stage 1a: Rust web_spider (--locked)
+# Stage 1b: Go surface_graph
+# Stage 2: Minimal hardened Python 3.12 runtime (--require-hashes)
 # ==============================================================================
 
-# --- STAGE 1: Polyglot Engine Compiler ---
-FROM golang:1.22-bookworm AS builder
+FROM rust:1.85.1-bookworm AS rust-builder
 
-# Install Rust toolchain
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl build-essential ca-certificates && \
-    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
-ENV PATH="/root/.cargo/bin:${PATH}"
-
-WORKDIR /build
-
-# Copy engine sources
-COPY engines/web_spider engines/web_spider
-COPY engines/surface_graph engines/surface_graph
-
-# Compile Rust engine with optimizations
 WORKDIR /build/engines/web_spider
-RUN cargo build --release
+COPY engines/web_spider/Cargo.toml engines/web_spider/Cargo.lock ./
+COPY engines/web_spider/src ./src
+RUN cargo build --release --locked
 
-# Compile Go engine with symbol stripping
+FROM golang:1.24.1-bookworm AS go-builder
+
 WORKDIR /build/engines/surface_graph
-RUN go build -o /build/bin/surface_graph -ldflags="-s -w" .
+COPY engines/surface_graph/go.mod engines/surface_graph/main.go ./
+RUN CGO_ENABLED=0 go build -trimpath -o /build/bin/surface_graph -ldflags="-s -w" .
 
-RUN mkdir -p /build/bin && \
-    cp /build/engines/web_spider/target/release/web_spider /build/bin/web_spider && \
-    chmod +x /build/bin/*
-
-# --- STAGE 2: Hardened Runtime Container ---
-FROM python:3.12-slim AS runtime
+FROM python:3.12.9-slim-bookworm AS runtime
 
 LABEL maintainer="CyberNest Labs <labs@cybernest.internal>"
-LABEL description="BlackRoute-Web: Enterprise Web Application DAST & Attack Surface Auditing Engine"
+LABEL description="BlackRoute-Web: Web Application Attack Surface & Security Analysis Engine"
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    DEBIAN_FRONTEND=noninteractive
+    DEBIAN_FRONTEND=noninteractive \
+    BLACKROUTE_CACHE_DIR=/app/enclave \
+    BLACKROUTE_DATA_DIR=/app/data \
+    BLACKROUTE_REPORTS_DIR=/app/data/reports \
+    BLACKROUTE_AUDIT_DIR=/app/data/audit \
+    BLACKROUTE_OUTPUT_DIR=/app/Output
 
 WORKDIR /app
 
-# Install runtime system utilities
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl ca-certificates && \
     rm -rf /var/lib/apt/lists/*
 
-# Install Python requirements
-COPY requirements.txt .
-RUN pip install --no-cache-dir -U pip setuptools wheel && \
-    pip install --no-cache-dir -r requirements.txt
+# Install strictly hash-verified Python dependencies from lockfile
+COPY requirements.lock .
+RUN pip install --no-cache-dir --require-hashes --no-deps -r requirements.lock
 
-# Copy compiled polyglot engine binaries from Stage 1
-COPY --from=builder /build/bin /app/bin
+# Copy compiled polyglot engine binaries from builder stages
+RUN mkdir -p /app/bin
+COPY --from=rust-builder /build/engines/web_spider/target/release/web_spider /app/bin/web_spider
+COPY --from=go-builder /build/bin/surface_graph /app/bin/surface_graph
 
-# Copy application source code and assets
+# Copy all required application modules, schema, scripts, and SBOMs
 COPY app /app/app
+COPY routes /app/routes
+COPY services /app/services
+COPY db /app/db
 COPY Sources /app/Sources
+COPY scripts /app/scripts
 COPY blackroute_web.py /app/blackroute_web.py
+COPY zstandard.py /app/zstandard.py
 COPY CyberNestLabsLogo.png /app/CyberNestLabsLogo.png
+COPY SBOM.cyclonedx.json /app/SBOM.cyclonedx.json
+COPY SBOM.spdx.json /app/SBOM.spdx.json
+COPY SBOM.manifest.json /app/SBOM.manifest.json
 
 # Create non-root user and assign strict sandbox permissions
 RUN useradd -m -u 1000 -s /usr/sbin/nologin cybernest && \
-    mkdir -p /app/app/static /app/data /app/Output && \
+    mkdir -p /app/app/static /app/data /app/data/reports /app/data/audit /app/Output /app/enclave && \
     chown -R cybernest:cybernest /app && \
-    chmod 550 /app/bin/*
+    chmod 550 /app/bin/* /app/scripts/docker_entrypoint.sh /app/scripts/backup_and_sign.sh /app/scripts/sys_telemetry.sh && \
+    chmod 700 /app/data /app/data/reports /app/data/audit /app/Output /app/enclave
 
 USER cybernest
 
 EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
-    CMD curl -f http://127.0.0.1:8000/api/status || exit 1
+    CMD curl -f http://127.0.0.1:8000/api/health || exit 1
 
-ENTRYPOINT ["uvicorn", "blackroute_web:app", "--host", "0.0.0.0", "--port", "8000"]
+ENTRYPOINT ["/app/scripts/docker_entrypoint.sh"]

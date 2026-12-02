@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ title or "Sign In | BlackRoute-Web" }}</title>
+    <link rel="icon" type="image/png" href="/static/CyberNestLabsLogo.png">
+    <link rel="stylesheet" href="/static/css/blackroute-synth.css">
+    <link rel="stylesheet" href="/static/terminal.css">
+    <link rel="stylesheet" href="/static/brand.css">
+    <link rel="stylesheet" href="/static/css/dashboard.css">
+    <script src="/static/js/auth.js" defer></script>
+</head>
+<body>
+    <div class="frame-shell">
+        <div class="auth-single-shell">
+            <div class="panel auth-card">
+                <div class="auth-card-brand">
+                    <img src="/static/CyberNestLabsLogo.png" alt="BlackRoute-Web" class="topbar-logo">
+                    <span>BLACKROUTE-WEB</span>
+                </div>
+
+                {% if setup_required %}
+                <h2 class="login-title">Create Primary Administrator Account</h2>
+                <p class="auth-lead">
+                    Provision the initial administrator account to open Main Controls.
+                </p>
+
+                {% if error_message %}
+                <div class="login-error" role="alert">{{ error_message }}</div>
+                {% endif %}
+                {% if status_message %}
+                <div class="login-status-ok" role="status">{{ status_message }}</div>
+                {% endif %}
+
+                <form method="post" action="/setup" data-pw-validate="true" data-pw-input="setup_password" data-pw-confirm="setup_confirm_password">
+                    <input type="hidden" name="csrf_token" value="{{ login_csrf_token }}">
+
+                    <div class="login-field">
+                        <label for="setup_username" class="field-label">Administrator Username</label>
+                        <input type="text" id="setup_username" name="username" value="{{ form_username or 'admin' }}" autocomplete="username" minlength="3" maxlength="64" required class="login-input">
+                    </div>
+
+                    <div class="login-field">
+                        <label for="setup_password" class="field-label">Password</label>
+                        <div class="pw-field-row">
+                            <input type="password" id="setup_password" name="password" autocomplete="new-password" minlength="12" required class="login-input">
+                            <button type="button" class="btn btn-pw-toggle" data-toggle-target="setup_password" aria-pressed="false">[SHOW]</button>
+                        </div>
+                    </div>
+
+                    <div class="login-field">
+                        <label for="setup_confirm_password" class="field-label">Confirm Password</label>
+                        <div class="pw-field-row">
+                            <input type="password" id="setup_confirm_password" name="confirm_password" autocomplete="new-password" minlength="12" required class="login-input">
+                            <button type="button" class="btn btn-pw-toggle" data-toggle-target="setup_confirm_password" aria-pressed="false">[SHOW]</button>
+                        </div>
+                    </div>
+
+                    <div class="pw-policy-box">
+                        <div class="pw-strength-badge pw-strength-idle" data-pw-strength="true">STRENGTH: AWAITING INPUT</div>
+                        <ul class="pw-checklist">
+                            <li class="pw-check-item pw-pending" data-pw-rule="length">12+ characters</li>
+                            <li class="pw-check-item pw-pending" data-pw-rule="case">Upper &amp; lowercase</li>
+                            <li class="pw-check-item pw-pending" data-pw-rule="digit">Digit (0-9)</li>
+                            <li class="pw-check-item pw-pending" data-pw-rule="symbol">Special symbol</li>
+                            <li class="pw-check-item pw-pending" data-pw-rule="match">Passwords match</li>
+                        </ul>
+                    </div>
+
+                    <button type="submit" class="btn btn-scan login-submit">Create Administrator &amp; Sign In</button>
+                </form>
+
+                {% else %}
+                <h2 class="login-title">Sign In</h2>
+
+                {% if error_message %}
+                <div class="login-error" role="alert">{{ error_message }}</div>
+                {% endif %}
+                {% if status_message %}
+                <div class="login-status-ok" role="status">{{ status_message }}</div>
+                {% endif %}
+
+                <form method="post" action="/login">
+                    <input type="hidden" name="csrf_token" value="{{ login_csrf_token }}">
+                    <div class="login-field">
+                        <label for="username" class="field-label">Username</label>
+                        <input type="text" id="username" name="username" value="{{ form_username or '' }}" autocomplete="username" required class="login-input">
+                    </div>
+                    <div class="login-field">
+                        <label for="password" class="field-label">Password</label>
+                        <div class="pw-field-row">
+                            <input type="password" id="password" name="password" autocomplete="current-password" required class="login-input">
+                            <button type="button" class="btn btn-pw-toggle" data-toggle-target="password" aria-pressed="false">[SHOW]</button>
+                        </div>
+                    </div>
+                    <button type="submit" class="btn btn-scan login-submit">Sign In</button>
+                </form>
+
+                <div class="auth-recovery-note">
+                    Account reset: run <code>./launcher.sh init-admin</code> from the host terminal.
+                </div>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+</body>
+</html>

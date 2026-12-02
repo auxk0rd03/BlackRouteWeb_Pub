@@ -5,17 +5,21 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import zstandard as zstd
-from fastapi import APIRouter, Query, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.templating import Jinja2Templates
 
+from app.core.audit_log import record_audit_event
+from app.core.auth import AuthPrincipal, get_client_ip, require_permission
 from app.core.config import resource_path, settings
+from app.core.security import redact_secrets, redact_url_secrets
 from routes.archive_api import (
     _build_filter_where,
     get_archive_kpi_stats,
     get_readonly_conn,
     resolve_archive_db_path,
 )
+from services.feature_extractor import decrypt_cold_evidence_row
 
 router = APIRouter()
 templates = Jinja2Templates(directory=resource_path("app/templates"))
@@ -60,8 +64,7 @@ def _generate_flat_bucket_svg(db_path: Optional[Path] = None) -> str:
     return (
         f'<span class="val-pos">[GROUPED_HOST SPLIT TELEMETRY // TRAIN(0..7): {train_cnt:,} ({train_pct:.1f}%) '
         f'| VAL(8): {val_cnt:,} ({val_pct:.1f}%) | TEST(9): {test_cnt:,} ({test_pct:.1f}%)]</span>'
-        f'<svg width="604" height="16" viewBox="0 0 604 16" xmlns="http://www.w3.org/2000/svg" '
-        f'style="border:1px solid #CC0000; background:#000000; display:inline-block; vertical-align:middle;">'
+        f'<svg class="svg-bucket-bar" width="604" height="16" viewBox="0 0 604 16" xmlns="http://www.w3.org/2000/svg">'
         f'<rect x="1" y="1" width="{train_w}" height="14" fill="#CC0000" />'
         f'<rect x="{1 + train_w}" y="1" width="{val_w}" height="14" fill="#FF6600" />'
         f'<rect x="{1 + train_w + val_w}" y="1" width="{test_w}" height="14" fill="#3D0000" />'
@@ -96,7 +99,7 @@ def _fetch_preview_rows(
             WHERE {where_sql}
             ORDER BY created_at DESC, finding_id DESC
             LIMIT ?
-            """,
+            """,  # nosec B608
             params + [limit],
         )
         return [dict(r) for r in cur.fetchall()]
@@ -142,16 +145,28 @@ def _render_preview_rows_html(rows: List[Dict[str, Any]]) -> str:
 
 
 @router.get("/", response_class=HTMLResponse)
-async def get_dashboard(request: Request):
+async def get_dashboard(
+    request: Request,
+    principal: AuthPrincipal = Depends(require_permission("ui:view")),
+):
     return templates.TemplateResponse(
         request=request,
         name="index.html",
-        context={"title": "BlackRoute-Web | CyberNest Labs"},
+        context={
+            "title": "BlackRoute-Web | CyberNest Labs",
+            "csrf_token": principal.csrf_token,
+            "current_user": principal.username,
+            "current_role": principal.role,
+            "onboarding_complete": request.query_params.get("onboarding") == "complete",
+        },
     )
 
 
 @router.get("/ui/archive", response_class=HTMLResponse)
-async def get_archive_console(request: Request):
+async def get_archive_console(
+    request: Request,
+    principal: AuthPrincipal = Depends(require_permission("archive:view")),
+):
     stats = get_archive_kpi_stats()
     preview_rows = _fetch_preview_rows(limit=50)
     svg_telemetry = _generate_flat_bucket_svg()
@@ -162,6 +177,10 @@ async def get_archive_console(request: Request):
             "stats": stats,
             "preview_rows": preview_rows,
             "svg_telemetry": svg_telemetry,
+            "csrf_token": principal.csrf_token,
+            "current_user": principal.username,
+            "current_role": principal.role,
+            "onboarding_complete": request.query_params.get("onboarding") == "complete",
         },
     )
 
@@ -173,6 +192,7 @@ async def get_archive_preview_rows(
     min_teacher_conf: float = Query(0.0),
     split_bucket: str = Query("all"),
     scan_id: Optional[str] = Query(None),
+    _: AuthPrincipal = Depends(require_permission("archive:view")),
 ):
     rows = _fetch_preview_rows(
         rule_filter=rule_filter,
@@ -186,50 +206,48 @@ async def get_archive_preview_rows(
 
 
 @router.get("/ui/archive/kpi-strip", response_class=HTMLResponse)
-async def get_archive_kpi_strip_fragment():
+async def get_archive_kpi_strip_fragment(_: AuthPrincipal = Depends(require_permission("archive:view"))):
     stats = get_archive_kpi_stats()
     html_frag = f"""
     <div class="br-kpi-cell">
-      <span class="br-kpi-label">01 // TOTAL ARCHIVED</span>
+      <span class="br-kpi-label">TOTAL ARCHIVED</span>
       <span id="kpi-total-archived" class="br-kpi-value">{stats['total_findings']}</span>
-      <span class="br-kpi-sub">HOT TABLE: 32 FEATURES</span>
     </div>
     <div class="br-kpi-cell">
-      <span class="br-kpi-label">02 // VERIFIED TRUE POS</span>
+      <span class="br-kpi-label">TRUE POSITIVES</span>
       <span id="kpi-verified-tp" class="br-kpi-value">{stats['verified_tp']}</span>
-      <span class="br-kpi-sub">LABEL_SRC &gt;= 2</span>
     </div>
     <div class="br-kpi-cell">
-      <span class="br-kpi-label">03 // VERIFIED FALSE FLAGS</span>
+      <span class="br-kpi-label">FALSE POSITIVES</span>
       <span id="kpi-verified-fp" class="br-kpi-value">{stats['verified_fp']}</span>
-      <span class="br-kpi-sub">AUTO + TEACHER</span>
     </div>
     <div class="br-kpi-cell">
-      <span class="br-kpi-label">04 // UNLABELED QUEUE</span>
+      <span class="br-kpi-label">UNLABELED</span>
       <span id="kpi-unlabeled-queue" class="br-kpi-value">{stats['unlabeled_count']}</span>
-      <span class="br-kpi-sub">READY FOR BATCH</span>
     </div>
     <div class="br-kpi-cell">
-      <span class="br-kpi-label">05 // COLD ZSTD STORAGE</span>
+      <span class="br-kpi-label">PENDING REVIEW</span>
+      <span id="kpi-needs-review" class="br-kpi-value">{stats['needs_review']}</span>
+    </div>
+    <div class="br-kpi-cell">
+      <span class="br-kpi-label">COLD EVIDENCE</span>
       <span id="kpi-cold-storage" class="br-kpi-value">{stats['cold_size_mb']}</span>
-      <span class="br-kpi-sub">RATIO: 6.4x (ZSTD)</span>
-    </div>
-    <div class="br-kpi-cell">
-      <span class="br-kpi-label">06 // LOCAL ONNX F2-SCORE</span>
-      <span id="kpi-onnx-f2" class="br-kpi-value">{stats['onnx_f2']}</span>
-      <span class="br-kpi-sub">[█████████░] ORT_CPU</span>
     </div>
     """
     return HTMLResponse(content=html_frag)
 
 
 @router.get("/ui/archive/svg-telemetry", response_class=HTMLResponse)
-async def get_archive_svg_telemetry_fragment():
+async def get_archive_svg_telemetry_fragment(_: AuthPrincipal = Depends(require_permission("archive:view"))):
     return HTMLResponse(content=_generate_flat_bucket_svg())
 
 
 @router.get("/ui/triage-queue", response_class=HTMLResponse)
-async def get_triage_queue_view(request: Request, partial: int = Query(0)):
+async def get_triage_queue_view(
+    request: Request,
+    partial: int = Query(0),
+    principal: AuthPrincipal = Depends(require_permission("archive:view")),
+):
     conn = get_readonly_conn()
     try:
         cur = conn.cursor()
@@ -252,27 +270,42 @@ async def get_triage_queue_view(request: Request, partial: int = Query(0)):
     partial_resp = templates.TemplateResponse(
         request=request,
         name="partials/triage_queue.html",
-        context={"triage_rows": triage_rows},
+        context={
+            "triage_rows": triage_rows,
+            "csrf_token": principal.csrf_token,
+        },
     )
     if partial == 1 or request.headers.get("HX-Request") == "true":
         return partial_resp
 
     partial_body = partial_resp.body.decode("utf-8")
+    safe_csrf = html.escape(principal.csrf_token, quote=True)
+    safe_user = html.escape(principal.username)
+    safe_role = html.escape(principal.role)
     full_doc = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <title>BLACKROUTE-WEB // ACTIVE LEARNING TRIAGE QUEUE</title>
+  <meta name="csrf-token" content="{safe_csrf}">
+  <title>Triage Queue | BlackRoute-Web</title>
   <link rel="stylesheet" href="/static/css/blackroute-synth.css">
-  <script src="/static/js/htmx.min.js"></script>
+  <link rel="stylesheet" href="/static/css/dashboard.css">
+  <script src="/static/js/htmx.min.js" defer></script>
 </head>
 <body>
   <div class="frame-shell">
-    <div class="br-topbar" style="margin-bottom: 8px;">
-      <span>BLACKROUTE-WEB // ACTIVE LEARNING TRIAGE WORKBENCH</span>
-      <span>
-        <a href="/" style="color: var(--bg-void); text-decoration: none; margin-right: 10px;">[MISSION CONTROL]</a>
-        <a href="/ui/archive" style="color: var(--bg-void); text-decoration: none;">[ARCHIVE &amp; MASSEXPORT]</a>
+    <div class="br-topbar topbar-spaced">
+      <span>BLACKROUTE-WEB // TRIAGE QUEUE</span>
+      <span class="topbar-links">
+        <a href="/" class="topbar-link-void">Main Controls</a>
+        <a href="/ui/archive" class="topbar-link-void">Archive</a>
+        <a href="/ui/triage-queue" class="topbar-link-void">Triage Queue</a>
+        <a href="/ui/account" class="topbar-link-void">Account</a>
+        <span class="auth-user-pill">{safe_user} ({safe_role})</span>
+        <form method="post" action="/logout" class="logout-form-inline">
+          <input type="hidden" name="csrf_token" value="{safe_csrf}">
+          <button type="submit" class="btn-logout">Logout</button>
+        </form>
       </span>
     </div>
     {partial_body}
@@ -283,7 +316,11 @@ async def get_triage_queue_view(request: Request, partial: int = Query(0)):
 
 
 @router.get("/ui/triage-queue/evidence/{finding_id}", response_class=HTMLResponse)
-async def get_triage_finding_evidence(finding_id: str):
+async def get_triage_finding_evidence(
+    finding_id: str,
+    request: Request,
+    principal: AuthPrincipal = Depends(require_permission("evidence:view")),
+):
     conn = get_readonly_conn()
     try:
         cur = conn.cursor()
@@ -302,37 +339,63 @@ async def get_triage_finding_evidence(finding_id: str):
         conn.close()
 
     if not row:
+        record_audit_event(
+            actor=principal.username,
+            role=principal.role,
+            action="EVIDENCE_VIEWED",
+            resource=request.url.path,
+            source_ip=get_client_ip(request),
+            outcome="NOT_FOUND",
+            details={"finding_id": finding_id},
+        )
         return HTMLResponse(
             content='<td colspan="7" class="val-warn">[COLD EVIDENCE NOT FOUND]</td>'
         )
 
-    r = dict(row)
+    r = decrypt_cold_evidence_row(dict(row))
     req_txt = ""
     resp_txt = ""
     if r.get("request_raw_zstd"):
         try:
-            req_txt = ZSTD_DECOMPRESSOR.decompress(bytes(r["request_raw_zstd"])).decode("utf-8", errors="replace")
+            req_txt = redact_secrets(
+                ZSTD_DECOMPRESSOR.decompress(bytes(r["request_raw_zstd"])).decode("utf-8", errors="replace")
+            )
         except Exception:
             req_txt = "[DECOMPRESSION ERROR]"
     if r.get("response_raw_zstd"):
         try:
-            resp_txt = ZSTD_DECOMPRESSOR.decompress(bytes(r["response_raw_zstd"])).decode("utf-8", errors="replace")[:2048]
+            resp_txt = redact_secrets(
+                ZSTD_DECOMPRESSOR.decompress(bytes(r["response_raw_zstd"])).decode("utf-8", errors="replace")[:2048]
+            )
         except Exception:
             resp_txt = "[DECOMPRESSION ERROR]"
 
+    record_audit_event(
+        actor=principal.username,
+        role=principal.role,
+        action="EVIDENCE_VIEWED",
+        resource=request.url.path,
+        source_ip=get_client_ip(request),
+        outcome="ALLOW",
+        details={"finding_id": finding_id},
+    )
+
+    safe_endpoint = html.escape(redact_url_secrets(str(r.get("target_endpoint_raw") or "")))
+    safe_curl = html.escape(redact_secrets(str(r.get("stealth_curl_command") or "")))
+
     drawer_html = f"""
-    <td colspan="7" style="background-color: var(--bg-panel); padding: 10px; white-space: normal;">
-      <div style="margin-bottom: 6px;">
+    <td colspan="7" class="evidence-drawer-cell">
+      <div class="evidence-drawer-head">
         <strong class="val-pos">[COLD ZSTD EVIDENCE DRAWER // {html.escape(finding_id)}]</strong>
-        <span class="val-muted">ENDPOINT: {html.escape(str(r.get('target_endpoint_raw') or ''))}</span>
+        <span class="val-muted">ENDPOINT: {safe_endpoint}</span>
       </div>
-      <div style="margin-bottom: 6px;">
+      <div class="evidence-drawer-curl">
         <span class="val-pos">STEALTH cURL:</span>
-        <code>{html.escape(str(r.get('stealth_curl_command') or ''))}</code>
+        <code>{safe_curl}</code>
       </div>
-      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
-        <pre style="margin: 0; padding: 6px; border: 1px solid var(--border-muted); background: var(--bg-void); overflow-x: auto;">{html.escape(req_txt)}</pre>
-        <pre style="margin: 0; padding: 6px; border: 1px solid var(--border-muted); background: var(--bg-void); overflow-x: auto;">{html.escape(resp_txt)}</pre>
+      <div class="evidence-drawer-grid">
+        <pre class="evidence-drawer-pre">{html.escape(req_txt)}</pre>
+        <pre class="evidence-drawer-pre">{html.escape(resp_txt)}</pre>
       </div>
     </td>
     """
@@ -340,7 +403,7 @@ async def get_triage_finding_evidence(finding_id: str):
 
 
 @router.get("/telemetry/status", response_class=HTMLResponse)
-async def get_posix_telemetry_status():
+async def get_posix_telemetry_status(_: AuthPrincipal = Depends(require_permission("status:read"))):
     """Executes scripts/sys_telemetry.sh (CWE-78 safe) to emit the top status bar HTML fragment."""
     arch_path = resolve_archive_db_path()
     script_path = Path(settings.BASE_DIR) / "scripts" / "sys_telemetry.sh"
